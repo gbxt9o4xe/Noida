@@ -81,6 +81,7 @@
 #include <string.h>
 #include <wchar.h>
 #include <pthread.h>
+#include <stdint.h>
 
 /* More threads than P11_SESSION_POOL_SIZE, on purpose — see the header. */
 #define N_THREADS     32
@@ -113,6 +114,33 @@ typedef struct {
 } WORKER_RESULT;
 
 static WORKER_RESULT g_results[N_THREADS];
+
+/* ── Phase 0: many threads open the provider at once ───────────────────── */
+/*
+ * This has to be the first thing the process does. KSP_OpenProvider
+ * initialises the PKCS#11 context and then the session pool, and both
+ * initialisations are one-shot, so the race can only happen while nobody
+ * has done them yet. The suite used to open the provider once, serially,
+ * before any thread started. That is why it never saw that
+ * P11_SessionPool_Initialize checked its flag without a lock: two first
+ * callers could both initialise the same mutex and semaphore.
+ *
+ * TSan is the detector here, not the status codes. A double initialise
+ * usually "works" on a given run. It leaks a semaphore and re-creates a
+ * mutex nobody happened to be holding. So every open succeeding proves
+ * nothing on its own. Every thread waits at a barrier so that all of them
+ * reach the initialisation together. */
+static pthread_barrier_t   g_openBarrier;
+static NCRYPT_PROV_HANDLE  g_ahOpened[N_THREADS];
+static SECURITY_STATUS     g_assOpen[N_THREADS];
+
+static void *OpenWorker(void *pv)
+{
+    int idx = (int)(intptr_t)pv;
+    pthread_barrier_wait(&g_openBarrier);
+    g_assOpen[idx] = KSP_OpenProvider(&g_ahOpened[idx], KSP_PROVIDER_NAME, 0);
+    return NULL;
+}
 
 /* ── Phase 1: many threads, one shared key ──────────────────────────────── */
 /*
@@ -419,18 +447,36 @@ int main(void)
 
     printf("\n╔══ KSP concurrency against a live token ══\n");
 
-    ss = P11_Initialize();
-    ASSERT_OK("PKCS#11 initialised", ss);
-    if (ss != ERROR_SUCCESS) {
-        TEST_REPORT();
-        TEST_EXIT();
+    /* ── Suite 0 : first open, from every thread at once ────────────────── */
+    TEST_SUITE("Concurrent first KSP_OpenProvider");
+    {
+        int nOpenOk = 0;
+
+        pthread_barrier_init(&g_openBarrier, NULL, N_THREADS);
+        for (i = 0; i < N_THREADS; i++)
+            pthread_create(&aThreads[i], NULL, OpenWorker,
+                           (void *)(intptr_t)i);
+        for (i = 0; i < N_THREADS; i++)
+            pthread_join(aThreads[i], NULL);
+        pthread_barrier_destroy(&g_openBarrier);
+
+        for (i = 0; i < N_THREADS; i++)
+            if (g_assOpen[i] == ERROR_SUCCESS)
+                nOpenOk++;
+        ASSERT_EQ("Every concurrent first open succeeded",
+                  nOpenOk, N_THREADS);
+        if (nOpenOk != N_THREADS) {
+            TEST_REPORT();
+            TEST_EXIT();
+        }
+
+        /* Keep one handle for the rest of the suite and free the others.
+         * One handle per thread would also work. Keeping one means the
+         * later phases run exactly as they did before this suite existed. */
+        g_hProv = g_ahOpened[0];
+        for (i = 1; i < N_THREADS; i++)
+            KSP_FreeProvider(g_ahOpened[i]);
     }
-
-    ss = P11_SessionPool_Initialize();
-    ASSERT_OK("Session pool initialised", ss);
-
-    ss = KSP_OpenProvider(&g_hProv, KSP_PROVIDER_NAME, 0);
-    ASSERT_OK("Provider opened", ss);
 
     printf("  %d threads over a pool of %d sessions, %d iterations each\n",
            N_THREADS, P11_SESSION_POOL_SIZE, N_ITERATIONS);

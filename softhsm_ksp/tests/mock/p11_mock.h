@@ -103,6 +103,12 @@ typedef struct _P11_MOCK_CONFIG {
     /* Number of simulated CKO_CERTIFICATE objects. Kept separate from
      * nKeyObjects so a test can present a key that has no certificate. */
     int nCertObjects;
+    /* Number of simulated CKO_SECRET_KEY objects. -1, the default after
+     * P11Mock_Reset, means "same as nKeyObjects", which is how the mock
+     * always behaved: every non-certificate search found nKeyObjects. A
+     * suite that needs private and secret keys counted apart (EnumKeys
+     * searches both classes) sets this explicitly. */
+    int nSecretKeyObjects;
     /* CKA_CLASS and CKA_LABEL from the last C_FindObjectsInit template.
      * lastFindClass is (CK_OBJECT_CLASS)~0 when the template named no
      * class, because CKO_DATA is 0 and cannot serve as "unset". */

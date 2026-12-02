@@ -35,6 +35,19 @@ race:kryoptic_lib::
 race:hashbrown::
 race:^rust_
 
+# The same two crates, as their symbols appear when the build emits Rust
+# v0 mangling (`_RNv...12kryoptic_lib7session...`, `...9hashbrown3raw...`).
+# The symbolizer does not demangle v0, so the `::` patterns above never
+# match it. KRYOPTIC_REF is the unpinned `main`, and a Kryoptic build from
+# November 2026 produced exactly these frames. Every one of its reports was
+# a memcpy/free/malloc called from kryoptic_lib::State::new_session or a
+# hashbrown rehash inside it. That made `make tsan` fail on unmodified HEAD
+# with 7 reports and none in this repository's code. The scope is the same
+# as above: only functions inside these two crates. The decimal length
+# prefix is part of v0 mangling and keeps the match tied to the crate name.
+race:12kryoptic_lib
+race:9hashbrown
+
 # libsqlite3 — Kryoptic's storage backend, also linked uninstrumented.
 #
 # The racing access is sqlite3DbStrNDup on a block sqlite3 itself

@@ -633,6 +633,7 @@ int main(void)
     P11Mock_Reset();
     g_testCtx.pFunctionList = P11Mock_GetFunctionList();
     P11Mock_GetConfig()->nKeyObjects = 0;
+    P11Mock_GetConfig()->nSecretKeyObjects = 0;
 
     NCryptKeyName *pName = NULL;
     PVOID pState = NULL;
@@ -645,6 +646,7 @@ int main(void)
     P11Mock_Reset();
     g_testCtx.pFunctionList = P11Mock_GetFunctionList();
     P11Mock_GetConfig()->nKeyObjects = 1;
+    P11Mock_GetConfig()->nSecretKeyObjects = 0;
     strcpy(P11Mock_GetConfig()->szKeyLabel, "MyKey");
 
     pName = NULL; pState = NULL;
@@ -663,6 +665,7 @@ int main(void)
     P11Mock_Reset();
     g_testCtx.pFunctionList = P11Mock_GetFunctionList();
     P11Mock_GetConfig()->nKeyObjects = 3;
+    P11Mock_GetConfig()->nSecretKeyObjects = 0;
     strcpy(P11Mock_GetConfig()->szKeyLabel, "Key");
 
     pName = NULL; pState = NULL;
@@ -696,6 +699,119 @@ int main(void)
     ss = KSP_EnumKeys(hProv, NULL, &pName, &pState, 0);
     ASSERT_EQ("FindObjects fails → NTE_NO_MORE_ITEMS",
         ss, (SECURITY_STATUS)NTE_NO_MORE_ITEMS);
+
+    /* Machine scope, flags passed on the FIRST call only. KSP_ENUM_STATE
+     * carries the scope forward because a continuation may arrive without
+     * the flag. The token used to follow the saved scope while the label
+     * prefix was recomputed from each call's own dwFlags. So the second
+     * call filtered "m/" keys against "u/", skipped every remaining one,
+     * and the enumeration ended after the first machine key. */
+    P11Mock_Reset();
+    g_testCtx.pFunctionList = P11Mock_GetFunctionList();
+    P11Mock_GetConfig()->nKeyObjects       = 3;
+    P11Mock_GetConfig()->nSecretKeyObjects = 0;
+    strcpy(P11Mock_GetConfig()->szKeyLabel, KSP_SCOPE_PREFIX_MACHINE "Key");
+
+    pName = NULL; pState = NULL; nKeys = 0;
+    {
+        DWORD dwFl = NCRYPT_MACHINE_KEY_FLAG;
+        int   bNameOk = 1;
+        while ((ss = KSP_EnumKeys(hProv, NULL, &pName, &pState, dwFl))
+                   == ERROR_SUCCESS) {
+            nKeys++;
+            if (wcscmp(pName->pszName, L"Key") != 0) bNameOk = 0;
+            KSP_Free(pName); pName = NULL;
+            dwFl = 0;                      /* continuations carry no flags */
+        }
+        ASSERT_EQ("Machine scope, flag on first call only → all 3 keys",
+            nKeys, 3);
+        ASSERT_EQ("and each is reported without the m/ prefix", bNameOk, 1);
+        ASSERT_EQ("End → NTE_NO_MORE_ITEMS",
+            ss, (SECURITY_STATUS)NTE_NO_MORE_ITEMS);
+    }
+
+    /* The same with the flag on every call, which must not change. */
+    P11Mock_ResetCalls();
+    pName = NULL; pState = NULL; nKeys = 0;
+    while (KSP_EnumKeys(hProv, NULL, &pName, &pState,
+                        NCRYPT_MACHINE_KEY_FLAG) == ERROR_SUCCESS) {
+        nKeys++;
+        KSP_Free(pName); pName = NULL;
+    }
+    ASSERT_EQ("Machine scope, flag on every call → all 3 keys", nKeys, 3);
+
+    /* A user-scope enumeration must see none of them. */
+    P11Mock_ResetCalls();
+    pName = NULL; pState = NULL;
+    ss = KSP_EnumKeys(hProv, NULL, &pName, &pState, 0);
+    ASSERT_EQ("User scope over machine-only keys → NTE_NO_MORE_ITEMS",
+        ss, (SECURITY_STATUS)NTE_NO_MORE_ITEMS);
+    ASSERT_NULL("and no name was handed out", pName);
+    ASSERT_NULL("and the state was released", pState);
+
+    /* More than 256 keys. One C_FindObjects call with a 256-entry buffer
+     * used to be the whole search, so key 257 onwards silently did not
+     * exist as far as enumeration was concerned. PKCS#11 returns a search
+     * in pieces, and the caller has to keep calling until it gets 0. */
+    P11Mock_Reset();
+    g_testCtx.pFunctionList = P11Mock_GetFunctionList();
+    P11Mock_GetConfig()->nKeyObjects       = 300;
+    P11Mock_GetConfig()->nSecretKeyObjects = 0;
+    strcpy(P11Mock_GetConfig()->szKeyLabel, KSP_SCOPE_PREFIX_USER "Many");
+
+    pName = NULL; pState = NULL; nKeys = 0;
+    while ((ss = KSP_EnumKeys(hProv, NULL, &pName, &pState, 0))
+               == ERROR_SUCCESS) {
+        nKeys++;
+        KSP_Free(pName); pName = NULL;
+    }
+    ASSERT_EQ("300 keys on the token → 300 enumerated, not 256", nKeys, 300);
+    ASSERT_EQ("End → NTE_NO_MORE_ITEMS",
+        ss, (SECURITY_STATUS)NTE_NO_MORE_ITEMS);
+
+    /* Persisted AES and HMAC keys are CKO_SECRET_KEY. KSP_OpenKey opens
+     * them by name, so enumeration has to list them too. Otherwise a key
+     * the caller can open is one it can never discover. */
+    P11Mock_Reset();
+    g_testCtx.pFunctionList = P11Mock_GetFunctionList();
+    P11Mock_GetConfig()->nKeyObjects       = 0;
+    P11Mock_GetConfig()->nSecretKeyObjects = 2;
+    strcpy(P11Mock_GetConfig()->szKeyLabel, KSP_SCOPE_PREFIX_USER "Aes");
+
+    pName = NULL; pState = NULL; nKeys = 0;
+    while (KSP_EnumKeys(hProv, NULL, &pName, &pState, 0) == ERROR_SUCCESS) {
+        nKeys++;
+        KSP_Free(pName); pName = NULL;
+    }
+    ASSERT_EQ("2 persisted secret keys → 2 enumerated", nKeys, 2);
+
+    P11Mock_Reset();
+    g_testCtx.pFunctionList = P11Mock_GetFunctionList();
+    P11Mock_GetConfig()->nKeyObjects       = 2;
+    P11Mock_GetConfig()->nSecretKeyObjects = 1;
+    strcpy(P11Mock_GetConfig()->szKeyLabel, KSP_SCOPE_PREFIX_USER "Mix");
+
+    pName = NULL; pState = NULL; nKeys = 0;
+    while (KSP_EnumKeys(hProv, NULL, &pName, &pState, 0) == ERROR_SUCCESS) {
+        nKeys++;
+        KSP_Free(pName); pName = NULL;
+    }
+    ASSERT_EQ("2 private + 1 secret → 3 enumerated", nKeys, 3);
+
+    /* An object with no label has no name to open it by, so it is not
+     * listed. Reporting it as "" would hand the caller a name that
+     * KSP_OpenKey refuses. */
+    P11Mock_Reset();
+    g_testCtx.pFunctionList = P11Mock_GetFunctionList();
+    P11Mock_GetConfig()->nKeyObjects       = 2;
+    P11Mock_GetConfig()->nSecretKeyObjects = 0;
+    P11Mock_GetConfig()->szKeyLabel[0]     = '\0';
+
+    pName = NULL; pState = NULL;
+    ss = KSP_EnumKeys(hProv, NULL, &pName, &pState, 0);
+    ASSERT_EQ("Unlabelled objects only → NTE_NO_MORE_ITEMS",
+        ss, (SECURITY_STATUS)NTE_NO_MORE_ITEMS);
+    ASSERT_NULL("and the state was released", pState);
 
     /* Invalid parameters */
     ss = KSP_EnumKeys(hProv, NULL, NULL, &pState, 0);

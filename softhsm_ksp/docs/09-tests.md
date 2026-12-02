@@ -24,7 +24,7 @@
                                 │
    ┌────────────────────────────┴───────────────────────────────────┐
    │         Layer 1 — Unit tests (Linux/GCC, no SoftHSM2 needed)   │
-   │         27 test suites · 2051 assertions · gcov coverage         │
+   │         27 test suites · 2069 assertions · gcov coverage         │
    │         Lines: 86.2 %    Functions: 100 %                       │
    └────────────────────────────────────────────────────────────────┘
 ```
@@ -72,14 +72,14 @@ make syntax-check # parses the Windows-only integration test
 
 | Suite | File | Assertions | What is tested |
 |-------|------|:----------:|----------------|
-| CNG function table | `test_function_table.c` | 68 | `GetKeyStorageInterface`, every `NCRYPT_KEY_STORAGE_FUNCTION_TABLE` slot, `DllMain` |
+| CNG function table | `test_function_table.c` | 72 | `GetKeyStorageInterface`, every `NCRYPT_KEY_STORAGE_FUNCTION_TABLE` slot, `DllMain` — including that a process-exit detach calls nothing in the PKCS#11 layer |
 | PKCS#11 session pool | `test_p11_session.c` | 57 | PIN override and precedence, lazy open, login states, recovery after token logout, pool lifecycle, and the **three token authentication models** — a PIN, a protected authentication path (`C_Login` with `pPin = NULL`), and a token wanting no login at all. The load-bearing assertions are what `C_Login` *received*, since "a login happened" is satisfied by a provider that sends a PIN to a token which asked for NULL |
 | PKCS#11 error mapping | `test_p11rv_mapping.c` | 26 | `P11RvToSecStatus()` — all CK_RV codes → SECURITY_STATUS |
 | Logging | `test_logging.c` | 7 | `Log_Initialize`, `Log_Debug`, `Log_Error`, `KSP_DEBUG` toggle |
 | Mechanism resolution | `test_mechanism_resolve.c` | 145 | `P11_ResolveMechanism()` for all algorithm/flag combinations |
 | Export blobs | `test_export_blobs.c` | 52 | `P11_ExportRsaPublicKey`, `P11_ExportEcPublicKey`, `P11_FindObjectByLabel`, `P11_GetUlongAttr` |
 | KSP provider | `test_ksp_provider.c` | 150 | `KSP_OpenProvider`, `KSP_FreeProvider`, `KSP_GetProviderProperty`, `KSP_SetProviderProperty` (PIN, export policy, token selection and the counted-buffer boundary both conventions produce), `KSP_FreeBuffer`, and that a capability query binds a slot before answering |
-| KSP key operations | `test_ksp_key_ops.c` | 205 | `KSP_OpenKey`, `KSP_CreatePersistedKey`, `KSP_FinalizeKey`, `KSP_DeleteKey`, `KSP_FreeKey`, `KSP_EnumKeys`, and that a taken container name is `NTE_EXISTS` unless the caller passes `NCRYPT_OVERWRITE_KEY_FLAG` — with the replaced objects destroyed only after the new key generates |
+| KSP key operations | `test_ksp_key_ops.c` | 219 | `KSP_OpenKey`, `KSP_CreatePersistedKey`, `KSP_FinalizeKey`, `KSP_DeleteKey`, `KSP_FreeKey`, `KSP_EnumKeys` (scope fixed on the first call, searches longer than one `C_FindObjects` batch, persisted secret keys), and that a taken container name is `NTE_EXISTS` unless the caller passes `NCRYPT_OVERWRITE_KEY_FLAG` — with the replaced objects destroyed only after the new key generates |
 | KSP crypto | `test_ksp_crypto.c` | 148 | `KSP_SignHash` (RSA/ECDSA), `KSP_Decrypt` (PKCS1/OAEP), `KSP_ExportKey`, `KSP_ImportKey` |
 | KSP key properties | `test_ksp_key_props.c` | 160 | `KSP_GetKeyProperty`, `KSP_SetKeyProperty` for all property types, including `NCRYPT_LENGTHS_PROPERTY` as `NCRYPT_SUPPORTED_LENGTHS` |
 | Memory | `test_memory.c` | 21 | `KSP_Alloc`, `KSP_AllocZero`, `KSP_Free`, `KSP_WStrDup` |
@@ -97,7 +97,7 @@ make syntax-check # parses the Windows-only integration test
 | Function-table entry contracts | `test_entry_contracts.c` | 115 | Every one of the 26 function-table slots, **called**: each of the 24 that takes a handle is given a NULL and a wrong-magic provider handle, and the 14 taking a key or secret handle are given a wrong-magic one with a VALID provider. Completeness is enforced by comparing each adapter against the table slot by pointer, so a new slot with no probe fails. Other arguments are plausible, so the handle is the only thing wrong — otherwise argument-first validation would masquerade as a handle check |
 | DPAPI PIN blob validation | `test_credential.c` | 38 | `KspAcceptPinBytes`, the testable half of ADCS plan option C-b: the length boundary walked across every value into a small buffer, a stored terminator stripped exactly once, an embedded NUL refused, and an over-long value **refused rather than truncated**. Split into its own function because a counted buffer whose terminator is mishandled is this project's recurring defect — the same off-by-one shipped twice in session 15. The registry read and `CryptUnprotectData` are Windows-only, compile-checked by the cross-compile job and **not run** |
 | RSA size range under a moved floor | `test_rsa_lengths.c` | 25 | Built **three times** — default, `-DKSP_RSA_MIN_BITS=1024`, `-DKSP_RSA_MIN_BITS=4096` — because what it checks is how `NCRYPT_LENGTHS_PROPERTY`'s reported default moves when the floor moves, and the floor is a compile-time macro. A legacy build must not make 1024 the size a CA wizard preselects; a 4096 policy must not have the wizard preselect 2048 and be refused at FinalizeKey |
-| **Total** | | **2051** | |
+| **Total** | | **2069** | |
 
 ## Layer 1b — against a second, real PKCS#11 module
 
@@ -112,7 +112,9 @@ cd softhsm_ksp/tests/linux
 make            # fetch + build Kryoptic, init tokens, run everything
 make run-twice  # the main suite, twice against the same token
 make concurrent # 32 threads over the 16-session pool
-make tsan       # the same under ThreadSanitizer
+make tsan       # the same under ThreadSanitizer. On a kernel with high
+                # ASLR entropy TSan aborts with "unexpected memory mapping";
+                # run it as: setarch $(uname -m) -R make tsan
 make token-two  # initialise TWO tokens behind the one module
 make two-tokens # token selection — needs both tokens to mean anything
 make scope-tokens # per-scope token isolation (LIFE-08)

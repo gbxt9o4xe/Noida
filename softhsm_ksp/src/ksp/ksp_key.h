@@ -225,6 +225,13 @@ typedef struct _KSP_ENUM_STATE {
      * flags, so a scope recomputed per call would silently enumerate the
      * user token from the second key onwards. */
     int               nScope;
+    /* Which label prefix to report (m/ or u/), fixed on the first call for
+     * the same reason as nScope. nScope picks the TOKEN. This picks the
+     * NAMESPACE within it, and in a single-token deployment it is the only
+     * thing that separates the scopes. Recomputing it from each call's
+     * dwFlags while the token came from nScope meant a machine-scope
+     * enumeration ended after its first key. */
+    BOOL              bMachine;
 } KSP_ENUM_STATE;
 
 #endif /* KSP_KEY_H */

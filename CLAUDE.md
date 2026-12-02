@@ -54,11 +54,11 @@ noida/
 │   │   │   └── p11_utils.h / .c    Mechanisms, DER decode, key export
 │   │   └── ksp/                    CNG KSP layer (26 NCrypt functions)
 │   │       ├── ksp_provider.h / .c OpenProvider / CloseProvider / FreeBuffer
-│   │       ├── ksp_key_ops.h / .c  CreateKey / OpenKey / DeleteKey / EnumKeys / FinalizeKey
+│   │       ├── ksp_key.h / .c      CreateKey / OpenKey / DeleteKey / EnumKeys / FinalizeKey
 │   │       ├── ksp_crypto.h / .c   SignHash / Decrypt / ExportKey / ImportKey
 │   │       └── ksp_properties.h / .c GetKeyProperty / SetKeyProperty / GetProviderProperty
 │   ├── tests/
-│   │   ├── unit/                   Layer 1 — 27 test suites, 2051 assertions, Linux/GCC, no SoftHSM2
+│   │   ├── unit/                   Layer 1 — 27 test suites, 2069 assertions, Linux/GCC, no SoftHSM2
 │   │   │   ├── Makefile
 │   │   │   ├── test_p11rv_mapping.c
 │   │   │   ├── test_logging.c
@@ -182,6 +182,58 @@ noida/
 ---
 
 ## Work Completed in Prior Sessions
+
+### Session 20 — four defects from a read-through, on branch `claude/ksp-analysis-fixes`
+
+A plain code read of the PKCS#11 layer found four defects that nothing
+recorded. Each has a test that fails without the fix, and each fix was
+fault-injected and caught. Restores came from scratchpad copies.
+
+- **The session pool initialisation raced.** `P11_SessionPool_Initialize`
+  is called from every `KSP_OpenProvider`, and it checked `g_bPoolInit`
+  without a lock. Two first callers could both re-initialise the pool's
+  mutex and semaphore. It is now guarded the same way as `P11_Initialize`:
+  an INIT_ONCE-created lock, with the flag re-checked inside it. The
+  32-thread suite missed it because it opened the provider once, serially,
+  before any thread started. Its new phase 0 has every thread make the
+  first open together behind a barrier. **Only TSan sees this race:** with
+  the lock removed, every status check still passes and TSan names
+  `g_bPoolInit`.
+- **`DllMain` tore down at process exit.** With `lpvReserved != NULL` the
+  other threads are already dead, possibly holding a pool lock, and the
+  loader lock is held. It still entered the pool locks and called
+  `C_CloseSession`, `C_Finalize` and `FreeLibrary` on the module. It now
+  does nothing in that case. The `FreeLibrary` path still tears down, and
+  the residual loader-lock risk there is accepted and documented in the
+  source.
+- **A machine-scope `EnumKeys` stopped after its first key** when a
+  continuation arrived without the flag. The token came from the saved
+  `pState->nScope`, but the `m/` / `u/` prefix was recomputed from each
+  call's `dwFlags`. The prefix is now saved in the state too
+  (`bMachine`).
+- **`EnumKeys` saw at most 256 objects, and no secret keys.** It made one
+  `C_FindObjects` call into a 256-entry buffer, and searched
+  `CKO_PRIVATE_KEY` only, although `KSP_OpenKey` opens persisted AES and
+  HMAC keys by name. It now loops until the token returns 0 and searches
+  both classes. It skips unlabelled objects, which have no name to open.
+  The self-call per skipped key became a loop.
+
+**The mock's `C_FindObjects` could not have shown the cap.** It returned
+everything on the first call and 0 after, so a caller that stopped after
+one call looked identical to one that looped. It now continues across
+calls, and `nSecretKeyObjects` counts secret keys separately (default -1,
+meaning "same as `nKeyObjects`", which is the old behaviour).
+
+**`make tsan` was red on unmodified HEAD**, with 7 reports and none in this
+repository's code. `KRYOPTIC_REF` is the unpinned `main`, which now emits
+Rust v0-mangled symbols, and the demangled `kryoptic_lib::` suppressions
+never match those. Same-scope v0 patterns were added to `tsan.supp`. On a
+kernel with high ASLR entropy TSan also needs `setarch $(uname -m) -R`.
+
+Unit **2051 → 2069 assertions**, 27 suites. Live: base 256 ×2, ADCS 42 ×2,
+two-token 53, per-scope 28, qualify green. Concurrency is **31**, down from
+33: three serial setup assertions became one assertion over 32 concurrent
+opens.
 
 ### Session 18 — the summaries nobody recomputed, and two checks that pin them
 
@@ -1490,7 +1542,7 @@ cmake --build . --config Release
 
 ```bash
 cd softhsm_ksp/tests/unit
-make run           # 27 suites, 2051 assertions
+make run           # 27 suites, 2069 assertions
 make coverage      # → coverage_html/index.html (86.4 % lines, 100 % functions)
 make syntax-check  # parses the Windows-only integration test
 ```

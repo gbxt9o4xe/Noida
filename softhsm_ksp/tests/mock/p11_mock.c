@@ -275,8 +275,8 @@ static CK_RV mock_GetObjectSize(CK_SESSION_HANDLE h, CK_OBJECT_HANDLE o,
     (void)h; (void)o; if (n) *n = 0; return CKR_OK;
 }
 
-/* FindObjects state */
-static int g_findCallCount = 0;
+/* FindObjects state: how many objects the current search has returned */
+static int g_findReturned = 0;
 
 static CK_RV mock_GetAttributeValue(CK_SESSION_HANDLE h, CK_OBJECT_HANDLE o,
                                      CK_ATTRIBUTE_PTR tmpl, CK_ULONG n) {
@@ -388,7 +388,7 @@ static CK_RV mock_FindObjectsInit(CK_SESSION_HANDLE h, CK_ATTRIBUTE_PTR t,
     CK_ULONG i;
     (void)h;
     g_calls.nFindObjectsInit++;
-    g_findCallCount = 0;
+    g_findReturned = 0;
 
     /* CKO_DATA is 0, so "no class in the template" needs its own marker. */
     g_cfg.lastFindClass    = (CK_OBJECT_CLASS)~0UL;
@@ -418,20 +418,33 @@ static CK_RV mock_FindObjects(CK_SESSION_HANDLE h, CK_OBJECT_HANDLE_PTR phObj,
     if (g_cfg.lastFindClass == CKO_CERTIFICATE) {
         n    = (CK_ULONG)g_cfg.nCertObjects;
         base = 0x40;
+    } else if (g_cfg.lastFindClass == CKO_SECRET_KEY &&
+               g_cfg.nSecretKeyObjects >= 0) {
+        n    = (CK_ULONG)g_cfg.nSecretKeyObjects;
+        base = 0x10000;
     } else {
         n    = (CK_ULONG)g_cfg.nKeyObjects;
         base = 0x10;
     }
 
-    if (g_findCallCount > 0 || n == 0) {
+    /* Continues across calls, as PKCS#11 v2.40 §5.7 requires: each call
+     * returns up to max of the objects not yet returned. g_findReturned
+     * is the number already returned. This used to return everything (up
+     * to max) on the first call and nothing after, so a caller that
+     * stopped after one call looked identical to one that looped. That is
+     * how a 256-object cap in KSP_EnumKeys went unseen. With n <= max the
+     * sequence is exactly what it was before: all n, then 0. */
+    if ((CK_ULONG)g_findReturned >= n) {
         *pulFound = 0;
         return CKR_OK;
     }
 
+    n -= (CK_ULONG)g_findReturned;
     if (n > max) n = max;
-    for (CK_ULONG i = 0; i < n; i++) phObj[i] = (CK_OBJECT_HANDLE)(base + i);
+    for (CK_ULONG i = 0; i < n; i++)
+        phObj[i] = (CK_OBJECT_HANDLE)(base + (CK_ULONG)g_findReturned + i);
     *pulFound = n;
-    g_findCallCount++;
+    g_findReturned += (int)n;
     return CKR_OK;
 }
 
@@ -896,7 +909,7 @@ void P11Mock_ResetCalls(void)
     g_cfg.cbLastSignData    = 0;
     g_cfg.cbLastCreateValue = 0;
     g_cfg.cbDigestFed       = 0;
-    g_findCallCount         = 0;
+    g_findReturned         = 0;
 }
 
 void P11Mock_Reset(void)
@@ -934,6 +947,7 @@ void P11Mock_Reset(void)
     g_cfg.nSlots       = 1;
     g_cfg.nKeyObjects  = 0;
     g_cfg.nCertObjects = 0;
+    g_cfg.nSecretKeyObjects = -1;
     g_cfg.lastFindClass    = (CK_OBJECT_CLASS)~0UL;
     g_cfg.lastFindLabel[0] = '\0';
     g_cfg.ulKeyType   = CKK_RSA;
@@ -986,7 +1000,7 @@ void P11Mock_Reset(void)
     g_cfg.ckMajor   = 2;
     g_cfg.ckMinor   = 40;
 
-    g_findCallCount = 0;
+    g_findReturned = 0;
 }
 
 void P11Mock_SetMechanisms(const CK_MECHANISM_TYPE *pMechs, CK_ULONG nMechs)

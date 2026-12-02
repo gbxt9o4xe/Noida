@@ -1518,7 +1518,95 @@ SECURITY_STATUS WINAPI KSP_FreeKey(
     return ERROR_SUCCESS;
 }
 
-/* Enumerate keys in the token */
+/* Append every token object of one class to a growing handle array.
+ *
+ * PKCS#11 returns a search in pieces: C_FindObjects hands back at most
+ * ulMaxObjectCount handles per call, and the caller keeps calling until it
+ * gets 0 (v2.40 §5.7). This used to be a single call with a 256-entry
+ * buffer, so key 257 onwards was silently missing from every enumeration.
+ *
+ * On failure the array is left as it was (possibly reallocated), and the
+ * caller owns it either way. */
+static CK_RV EnumCollectClass(P11_CONTEXT *pCtx, CK_SESSION_HANDLE hSession,
+                              CK_OBJECT_CLASS cls,
+                              CK_OBJECT_HANDLE **pphObjects,
+                              DWORD *pdwCount, DWORD *pdwCap)
+{
+    CK_BBOOL         bToken = CK_TRUE;
+    CK_ATTRIBUTE     aTemplate[2] = {
+        { CKA_CLASS, &cls,    sizeof(cls)    },
+        { CKA_TOKEN, &bToken, sizeof(bToken) },
+    };
+    CK_OBJECT_HANDLE aBuf[64];
+    CK_ULONG         ulFound;
+    CK_RV            rv;
+
+    rv = pCtx->pFunctionList->C_FindObjectsInit(hSession, aTemplate, 2);
+    if (rv != CKR_OK)
+        return rv;
+
+    for (;;) {
+        ulFound = 0;
+        rv = pCtx->pFunctionList->C_FindObjects(
+            hSession, aBuf, (CK_ULONG)(sizeof(aBuf) / sizeof(aBuf[0])),
+            &ulFound);
+        if (rv != CKR_OK || ulFound == 0)
+            break;
+
+        if (*pdwCount + ulFound > *pdwCap) {
+            DWORD             dwNewCap = *pdwCap ? *pdwCap * 2 : 64;
+            CK_OBJECT_HANDLE *phNew;
+
+            while (dwNewCap < *pdwCount + ulFound)
+                dwNewCap *= 2;
+            phNew = (CK_OBJECT_HANDLE *)KSP_Alloc(
+                dwNewCap * sizeof(CK_OBJECT_HANDLE));
+            if (!phNew) {
+                rv = CKR_HOST_MEMORY;
+                break;
+            }
+            if (*pphObjects) {
+                memcpy(phNew, *pphObjects,
+                       *pdwCount * sizeof(CK_OBJECT_HANDLE));
+                KSP_Free(*pphObjects);
+            }
+            *pphObjects = phNew;
+            *pdwCap     = dwNewCap;
+        }
+
+        memcpy(*pphObjects + *pdwCount, aBuf,
+               ulFound * sizeof(CK_OBJECT_HANDLE));
+        *pdwCount += (DWORD)ulFound;
+    }
+
+    /* C_FindObjectsFinal always, or the session goes back to the pool with
+     * a search still active and the next C_FindObjectsInit on it fails with
+     * CKR_OPERATION_ACTIVE. */
+    pCtx->pFunctionList->C_FindObjectsFinal(hSession);
+    return rv;
+}
+
+static void EnumFreeState(KSP_ENUM_STATE *pState)
+{
+    if (!pState)
+        return;
+    KSP_Free(pState->phObjects);
+    KSP_Free(pState);
+}
+
+/* Enumerate keys in the token.
+ *
+ * The first call snapshots the handles of every persisted key: private
+ * keys (RSA, EC, EdDSA, ML-DSA) and secret keys (AES, HMAC). KSP_OpenKey
+ * opens both classes by name, so both must be discoverable. Session
+ * objects are excluded by CKA_TOKEN=TRUE. Ephemeral keys and derived
+ * secrets are session objects and have no name.
+ *
+ * Each call then returns the next handle whose label is in the requested
+ * scope. Scope is fixed on the first call (see KSP_ENUM_STATE), and
+ * out-of-scope or unlabelled objects are skipped in a loop.
+ * The loop replaces a self-call per skipped key, which re-acquired a
+ * session every time. */
 SECURITY_STATUS WINAPI KSP_EnumKeys(
     NCRYPT_PROV_HANDLE  hProvider,
     LPCWSTR             pszScope,
@@ -1539,92 +1627,77 @@ SECURITY_STATUS WINAPI KSP_EnumKeys(
         return NTE_INVALID_PARAMETER;
     }
 
-    /* First iteration: load all handles */
+    /* First iteration: snapshot the handles and fix the scope */
     if (*ppEnumState == NULL) {
-        CK_OBJECT_CLASS   classPriv = CKO_PRIVATE_KEY;
-        CK_BBOOL          bToken    = CK_TRUE;
-        CK_ATTRIBUTE      aTemplate[2] = {
-            { CKA_CLASS, &classPriv, sizeof(classPriv) },
-            { CKA_TOKEN, &bToken,    sizeof(bToken)    },
-        };
-        CK_OBJECT_HANDLE  aBuf[256];
-        CK_ULONG          ulFound = 0;
-        CK_RV             rv;
+        DWORD dwCap = 0;
+        CK_RV rv;
 
         pState = (KSP_ENUM_STATE *)KSP_AllocZero(sizeof(KSP_ENUM_STATE));
         if (!pState) {
             LOG_LEAVE("KSP_EnumKeys", NTE_NO_MEMORY);
             return NTE_NO_MEMORY;
         }
+        pState->nScope   = P11_SCOPE_OF_FLAGS(dwFlags);
+        pState->bMachine = (dwFlags & NCRYPT_MACHINE_KEY_FLAG) ? TRUE : FALSE;
 
-        ss = P11_AcquireSession(P11_SCOPE_OF_FLAGS(dwFlags), &hSession);
+        ss = P11_AcquireSession(pState->nScope, &hSession);
         if (ss != ERROR_SUCCESS) {
-            KSP_Free(pState);
+            EnumFreeState(pState);
             LOG_LEAVE("KSP_EnumKeys", ss);
             return ss;
         }
 
-        rv = pCtx->pFunctionList->C_FindObjectsInit(hSession, aTemplate, 2);
-        if (rv == CKR_OK) {
-            rv = pCtx->pFunctionList->C_FindObjects(hSession, aBuf, 256, &ulFound);
-            pCtx->pFunctionList->C_FindObjectsFinal(hSession);
-        }
+        rv = EnumCollectClass(pCtx, hSession, CKO_PRIVATE_KEY,
+                              &pState->phObjects, &pState->dwCount, &dwCap);
+        if (rv == CKR_OK)
+            rv = EnumCollectClass(pCtx, hSession, CKO_SECRET_KEY,
+                                  &pState->phObjects, &pState->dwCount,
+                                  &dwCap);
 
         P11_ReleaseSession(hSession);
+        hSession = CK_INVALID_HANDLE;
 
-        if (rv != CKR_OK || ulFound == 0) {
-            KSP_Free(pState);
+        if (rv == CKR_HOST_MEMORY) {
+            EnumFreeState(pState);
+            LOG_LEAVE("KSP_EnumKeys", NTE_NO_MEMORY);
+            return NTE_NO_MEMORY;
+        }
+        if (rv != CKR_OK || pState->dwCount == 0) {
+            /* A failed search ends the enumeration rather than failing it,
+             * as before. */
+            EnumFreeState(pState);
             LOG_LEAVE("KSP_EnumKeys", NTE_NO_MORE_ITEMS);
             return NTE_NO_MORE_ITEMS;
         }
 
-        pState->phObjects = (CK_OBJECT_HANDLE *)KSP_Alloc(
-            ulFound * sizeof(CK_OBJECT_HANDLE));
-        if (!pState->phObjects) {
-            KSP_Free(pState);
-            return NTE_NO_MEMORY;
-        }
-        memcpy(pState->phObjects, aBuf, ulFound * sizeof(CK_OBJECT_HANDLE));
-        pState->dwCount = (DWORD)ulFound;
-        /* NCryptEnumKeys passes its flags on the first call only, so the
-         * scope has to be carried forward or the continuations would
-         * enumerate the user token (LIFE-08). */
-        pState->nScope  = P11_SCOPE_OF_FLAGS(dwFlags);
         pState->dwIndex = 0;
         *ppEnumState    = pState;
     } else {
         pState = (KSP_ENUM_STATE *)*ppEnumState;
     }
 
-    /* End of enumeration */
-    if (pState->dwIndex >= pState->dwCount) {
-        KSP_Free(pState->phObjects);
-        KSP_Free(pState);
-        *ppEnumState = NULL;
-        LOG_LEAVE("KSP_EnumKeys", NTE_NO_MORE_ITEMS);
-        return NTE_NO_MORE_ITEMS;
-    }
-
-    /* Read the current key label */
-    {
+    /* Walk forward to the next object in scope */
+    while (pState->dwIndex < pState->dwCount) {
         CK_OBJECT_HANDLE hObj = pState->phObjects[pState->dwIndex++];
         char             szLabel[MAX_KEY_LABEL_LEN] = {0};
         WCHAR            wszLabel[MAX_KEY_LABEL_LEN] = {0};
         CK_ATTRIBUTE     attr = { CKA_LABEL, szLabel, sizeof(szLabel) - 1 };
+        const char      *pszName;
         NCryptKeyName   *pName;
         SIZE_T           cbName;
         CK_RV            rv;
 
-        ss = P11_AcquireSession(pState->nScope, &hSession);
-        if (ss != ERROR_SUCCESS) {
-            LOG_LEAVE("KSP_EnumKeys", ss);
-            return ss;
+        if (hSession == CK_INVALID_HANDLE) {
+            ss = P11_AcquireSession(pState->nScope, &hSession);
+            if (ss != ERROR_SUCCESS) {
+                LOG_LEAVE("KSP_EnumKeys", ss);
+                return ss;
+            }
         }
 
         rv = pCtx->pFunctionList->C_GetAttributeValue(hSession, hObj, &attr, 1);
-        P11_ReleaseSession(hSession);
-
         if (rv != CKR_OK) {
+            P11_ReleaseSession(hSession);
             LOG_LEAVE("KSP_EnumKeys", P11RvToSecStatus(rv));
             return P11RvToSecStatus(rv);
         }
@@ -1632,42 +1705,35 @@ SECURITY_STATUS WINAPI KSP_EnumKeys(
         szLabel[attr.ulValueLen] = '\0';
 
         /* Report only keys in the scope the caller asked for, and report
-         * them under the name the caller knows — without the prefix.
+         * them under the name the caller knows, without the prefix.
          *
          * A label with no prefix predates scoping. Those are shown in the
          * user scope, which is where an unflagged NCryptOpenKey will find
          * them, so enumeration and opening agree. */
-        {
-            const char *pszWanted = (dwFlags & NCRYPT_MACHINE_KEY_FLAG)
-                                    ? KSP_SCOPE_PREFIX_MACHINE
-                                    : KSP_SCOPE_PREFIX_USER;
-            BOOL bHasPrefix =
-                (strncmp(szLabel, KSP_SCOPE_PREFIX_MACHINE,
-                         KSP_SCOPE_PREFIX_LEN) == 0) ||
-                (strncmp(szLabel, KSP_SCOPE_PREFIX_USER,
-                         KSP_SCOPE_PREFIX_LEN) == 0);
-
-            if (bHasPrefix) {
-                if (strncmp(szLabel, pszWanted, KSP_SCOPE_PREFIX_LEN) != 0) {
-                    /* Another scope's key: skip it and let the caller ask
-                     * again rather than returning it under a name that
-                     * would not open. */
-                    LOG_LEAVE("KSP_EnumKeys", ERROR_SUCCESS);
-                    return KSP_EnumKeys(hProvider, pszScope, ppKeyName,
-                                        ppEnumState, dwFlags);
-                }
-                memmove(szLabel, szLabel + KSP_SCOPE_PREFIX_LEN,
-                        strlen(szLabel + KSP_SCOPE_PREFIX_LEN) + 1);
-            } else if (dwFlags & NCRYPT_MACHINE_KEY_FLAG) {
-                /* Legacy unprefixed key, and the caller wants machine
-                 * scope: not a match. */
-                LOG_LEAVE("KSP_EnumKeys", ERROR_SUCCESS);
-                return KSP_EnumKeys(hProvider, pszScope, ppKeyName,
-                                    ppEnumState, dwFlags);
-            }
+        if (strncmp(szLabel, KSP_SCOPE_PREFIX_MACHINE,
+                    KSP_SCOPE_PREFIX_LEN) == 0) {
+            if (!pState->bMachine)
+                continue;
+            pszName = szLabel + KSP_SCOPE_PREFIX_LEN;
+        } else if (strncmp(szLabel, KSP_SCOPE_PREFIX_USER,
+                           KSP_SCOPE_PREFIX_LEN) == 0) {
+            if (pState->bMachine)
+                continue;
+            pszName = szLabel + KSP_SCOPE_PREFIX_LEN;
+        } else {
+            if (pState->bMachine)
+                continue;          /* legacy unprefixed key: user scope */
+            pszName = szLabel;
         }
 
-        MultiByteToWideChar(CP_UTF8, 0, szLabel, -1,
+        /* An object with no name cannot be opened by name, so listing it
+         * would hand the caller something KSP_OpenKey refuses. */
+        if (pszName[0] == '\0')
+            continue;
+
+        P11_ReleaseSession(hSession);
+
+        MultiByteToWideChar(CP_UTF8, 0, pszName, -1,
                             wszLabel, MAX_KEY_LABEL_LEN);
 
         cbName = sizeof(NCryptKeyName) +
@@ -1687,8 +1753,15 @@ SECURITY_STATUS WINAPI KSP_EnumKeys(
                  wszLabel);
 
         *ppKeyName = pName;
+        LOG_LEAVE("KSP_EnumKeys", ERROR_SUCCESS);
+        return ERROR_SUCCESS;
     }
 
-    LOG_LEAVE("KSP_EnumKeys", ERROR_SUCCESS);
-    return ERROR_SUCCESS;
+    /* End of enumeration */
+    if (hSession != CK_INVALID_HANDLE)
+        P11_ReleaseSession(hSession);
+    EnumFreeState(pState);
+    *ppEnumState = NULL;
+    LOG_LEAVE("KSP_EnumKeys", NTE_NO_MORE_ITEMS);
+    return NTE_NO_MORE_ITEMS;
 }

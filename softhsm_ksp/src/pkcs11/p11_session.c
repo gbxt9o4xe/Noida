@@ -26,6 +26,30 @@ static HANDLE            g_ahSemaphore[P11_SCOPE_COUNT];
 static CRITICAL_SECTION  g_csPool;
 static BOOL              g_bPoolInit  = FALSE;
 
+/* Serialises P11_SessionPool_Initialize / _Finalize.
+ *
+ * Initialise is called from every KSP_OpenProvider, and a host such as
+ * certsrv opens providers from several threads at once. The check of
+ * g_bPoolInit used to be unlocked, so two first callers could both see
+ * FALSE and both run InitializeCriticalSection and CreateSemaphore over the
+ * same globals: a mutex re-initialised while another thread may hold it,
+ * and a semaphore handle overwritten and leaked. The 32-thread live suite
+ * never saw it because it opens the provider once, before its threads
+ * start.
+ *
+ * Same shape as g_initLock in p11_context.c: INIT_ONCE creates the lock,
+ * which cannot fail, and the lock guards the work, which can — so a failed
+ * initialise is still retried by the next caller. */
+static CRITICAL_SECTION  g_csPoolInit;
+static INIT_ONCE         g_poolInitOnce = INIT_ONCE_STATIC_INIT;
+
+static BOOL CALLBACK CreatePoolInitLock(PINIT_ONCE o, PVOID p, PVOID *c)
+{
+    (void)o; (void)p; (void)c;
+    InitializeCriticalSection(&g_csPoolInit);
+    return TRUE;
+}
+
 /* Which pool serves a scope.
  *
  * Without per-scope tokens every scope uses pool 0, because there is only
@@ -176,8 +200,13 @@ SECURITY_STATUS P11_SessionPool_Initialize(void)
 {
     int i, p;
 
-    if (g_bPoolInit)
+    InitOnceExecuteOnce(&g_poolInitOnce, CreatePoolInitLock, NULL, NULL);
+    EnterCriticalSection(&g_csPoolInit);
+
+    if (g_bPoolInit) {
+        LeaveCriticalSection(&g_csPoolInit);
         return ERROR_SUCCESS;
+    }
 
     InitializeCriticalSection(&g_csPool);
     memset(g_aPool, 0, sizeof(g_aPool));
@@ -201,11 +230,13 @@ SECURITY_STATUS P11_SessionPool_Initialize(void)
                 }
             }
             DeleteCriticalSection(&g_csPool);
+            LeaveCriticalSection(&g_csPoolInit);
             return NTE_NO_MEMORY;
         }
     }
 
     g_bPoolInit = TRUE;
+    LeaveCriticalSection(&g_csPoolInit);
     return ERROR_SUCCESS;
 }
 
@@ -215,8 +246,13 @@ void P11_SessionPool_Finalize(void)
     int i, p;
     P11_CONTEXT *pCtx;
 
-    if (!g_bPoolInit)
+    InitOnceExecuteOnce(&g_poolInitOnce, CreatePoolInitLock, NULL, NULL);
+    EnterCriticalSection(&g_csPoolInit);
+
+    if (!g_bPoolInit) {
+        LeaveCriticalSection(&g_csPoolInit);
         return;
+    }
 
     pCtx = P11_GetContext();
 
@@ -238,6 +274,7 @@ void P11_SessionPool_Finalize(void)
     DeleteCriticalSection(&g_csPool);
     P11_ClearPin();
     g_bPoolInit = FALSE;
+    LeaveCriticalSection(&g_csPoolInit);
 }
 
 /* Open a new PKCS#11 session and perform login */

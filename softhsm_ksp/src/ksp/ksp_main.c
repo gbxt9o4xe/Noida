@@ -85,7 +85,6 @@ SECURITY_STATUS WINAPI GetKeyStorageInterface(
 BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
 {
     UNREFERENCED_PARAMETER(hinstDLL);
-    UNREFERENCED_PARAMETER(lpvReserved);
 
     switch (fdwReason) {
     case DLL_PROCESS_ATTACH:
@@ -95,6 +94,25 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
         break;
 
     case DLL_PROCESS_DETACH:
+        /* A non-NULL lpvReserved means the process is terminating, not
+         * that someone called FreeLibrary. Windows has already killed
+         * every other thread by then, possibly while one of them held
+         * g_csPool or a pool entry's lock, and the loader lock is held.
+         * Tearing down at this point means entering those locks and
+         * calling C_CloseSession, C_Finalize and FreeLibrary on the
+         * PKCS#11 module. That can deadlock or crash the exiting process,
+         * and a vendor module that joins its own threads in C_Finalize
+         * would hang it for certain. The OS reclaims memory, handles and
+         * the module itself, so the only safe teardown here is none.
+         * Microsoft's DllMain guidance says the same.
+         *
+         * The FreeLibrary path (lpvReserved == NULL) still tears down. It
+         * still calls into the module under the loader lock. That residual
+         * risk is accepted because leaving the module initialised across
+         * an unload would leak its sessions on every load cycle. */
+        if (lpvReserved != NULL)
+            break;
+
         LOG_INFO("DllMain : PROCESS_DETACH");
         P11_SessionPool_Finalize();
         P11_Finalize();

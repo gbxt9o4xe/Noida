@@ -84,15 +84,20 @@ void Log_Debug(const char *f, ...)  { (void)f; }
 void Log_Error(const char *f, ...)  { (void)f; }
 void Log_Initialize(void) {}
 
+/* The two teardown stubs count their calls. DllMain's process-exit path
+ * must make neither call, and these counters are how the suite sees that. */
+static int g_nP11Finalize;
+static int g_nPoolFinalize;
+
 SECURITY_STATUS P11_Initialize(void)              { return ERROR_SUCCESS; }
-void            P11_Finalize(void)                {}
+void            P11_Finalize(void)                { g_nP11Finalize++; }
 SECURITY_STATUS P11_SessionPool_Initialize(void)  { return ERROR_SUCCESS; }
 SECURITY_STATUS P11_EnsureSlotSelected(void)      { return ERROR_SUCCESS; }
 SECURITY_STATUS P11_SetTokenSelection(const char *szLabel,
                                       const CK_SLOT_ID *pSlot)
 { (void)szLabel; (void)pSlot; return ERROR_SUCCESS; }
 BOOL P11_IsSlotBound(void)                        { return FALSE; }
-void            P11_SessionPool_Finalize(void)    {}
+void            P11_SessionPool_Finalize(void)    { g_nPoolFinalize++; }
 
 /* The scope parameter is not used here: these suites run against one mock
  * token, which is a single-token deployment, and PoolFor() collapses every
@@ -263,8 +268,29 @@ int main(void)
         DllMain((HINSTANCE)0x1, DLL_THREAD_ATTACH, NULL) == TRUE);
     ASSERT("THREAD_DETACH → TRUE (no-op)",
         DllMain((HINSTANCE)0x1, DLL_THREAD_DETACH, NULL) == TRUE);
-    ASSERT("PROCESS_DETACH → TRUE",
+    /* Dynamic unload (FreeLibrary): lpvReserved is NULL, and the provider
+     * still tears down its PKCS#11 layer. */
+    g_nP11Finalize = g_nPoolFinalize = 0;
+    ASSERT("PROCESS_DETACH by FreeLibrary → TRUE",
         DllMain((HINSTANCE)0x1, DLL_PROCESS_DETACH, NULL) == TRUE);
+    ASSERT_EQ("FreeLibrary detach finalises the session pool",
+        g_nPoolFinalize, 1);
+    ASSERT_EQ("FreeLibrary detach finalises the PKCS#11 context",
+        g_nP11Finalize, 1);
+
+    /* Process termination: lpvReserved is non-NULL. Windows has already
+     * killed every other thread, possibly while one held the pool lock,
+     * and the loader lock is held. Entering the pool's locks, or calling
+     * C_CloseSession, C_Finalize or FreeLibrary on the PKCS#11 module, can
+     * deadlock or crash the exiting process. The OS reclaims everything
+     * anyway, so the only correct teardown here is none. */
+    g_nP11Finalize = g_nPoolFinalize = 0;
+    ASSERT("PROCESS_DETACH at process exit → TRUE",
+        DllMain((HINSTANCE)0x1, DLL_PROCESS_DETACH, (LPVOID)0x1) == TRUE);
+    ASSERT_EQ("Process-exit detach does NOT touch the session pool",
+        g_nPoolFinalize, 0);
+    ASSERT_EQ("Process-exit detach does NOT call into the PKCS#11 module",
+        g_nP11Finalize, 0);
     ASSERT("Unknown reason → TRUE (no-op)",
         DllMain((HINSTANCE)0x1, 999, NULL) == TRUE);
 
