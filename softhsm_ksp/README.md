@@ -2,6 +2,8 @@
 
 Prototype of a complete **CNG (Cryptography Next Generation) Key Storage Provider (KSP)** that delegates all cryptographic operations to **SoftHSM2** via the PKCS#11 interface.
 
+> **Made by AI.** This code was written almost entirely by an AI model (Anthropic's Claude) under human direction. See the [top-level README](../README.md) for the project overview, AD CS status, and known issues.
+
 ## Prerequisites
 
 | Component | Minimum version |
@@ -71,7 +73,7 @@ The DLL `Release\softhsm_ksp.dll` is built in `softhsm_ksp\build\Release\`.
 |----------------------|---------------|-------------|
 | `KSP_PKCS11_LIB` | — | Path to the PKCS#11 module. Any v2.40+ module works; the provider asks it what it implements at startup and advertises only that |
 | `SOFTHSM2_LIB` | `C:\Program Files\SoftHSM2\lib\softhsm2-x64.dll` | The older name for the same path, still honoured when `KSP_PKCS11_LIB` is unset |
-| `SOFTHSM2_PIN` | `1234` | Token user PIN |
+| `SOFTHSM2_PIN` | **none: fails closed** | Token user PIN. Can also come from `NCRYPT_PIN_PROPERTY`, a per-scope variable, or a DPAPI blob (`tools/set_ksp_pin.ps1`). A token with a PIN pad or no login needs none |
 | `KSP_DEBUG` | `0` | Enable logging (`1` = enabled) |
 
 Logging is visible in real time with **DebugView** (Sysinternals).
@@ -126,11 +128,11 @@ Four complementary layers. See [docs/09-tests.md](docs/09-tests.md) for the full
 cd tests/unit && make run
 ```
 
-22 test suites · 1816 assertions · **86.2 % line coverage, 100 % function coverage** (gcov).
+27 test suites · 2139 assertions · **86.4 % line coverage, 100 % function coverage** (gcov).
 Full HTML report: `tests/unit/coverage_html/index.html`.
 
 ```bash
-make run           # build and run all 22 suites
+make run           # build and run all 27 suites
 make coverage      # plus an HTML coverage report
 make syntax-check  # parse the Windows-only integration test
 ```
@@ -195,8 +197,8 @@ KSP_SignHash()          [ksp_crypto.c]
     ↓ P11_AcquireSession()
     ↓ C_SignInit() → C_Sign()
 SoftHSM2 (softhsm2-x64.dll)
-    ↓ DER result (ECDSA) → conversion r||s
-    ↓ RSA result → passed through as-is
+    ↓ ECDSA: raw r||s, already CNG's format (PKCS#11 v2.40 §2.3.1)
+    ↓ RSA PKCS#1 v1.5: the KSP wraps the hash in a DigestInfo before C_Sign
 Windows Application
 ```
 
@@ -211,7 +213,7 @@ Windows Application
 | ECDH P-256/P-384/P-521 | ✓ | — | — | ✓ | ✓ |
 | X25519 | ✓ | — | — | ✓ | ✓ |
 | EdDSA Ed25519 / Ed448 | ✓ | ✓ (raw) | — | — | ✓ |
-| AES 128/192/256 | ✓ | — | ECB, CBC, CTR, GCM | — | — |
+| AES 128/192/256 | ✓ | — | ECB, CBC, CTR, GCM (CCM, CFB if the token has them) | — | — |
 | HMAC SHA-1/224/256/384/512 | ✓ | ✓ (MAC) | — | — | — |
 
 `EDDSA_ED25519`, `EDDSA_ED448`, `HMAC_SHA*`, `ECDSA_SECP256K1` and
@@ -231,14 +233,14 @@ for the full mechanism, mode and key-size reference.
 ## Security
 
 - Private keys are marked `CKA_SENSITIVE=TRUE`, `CKA_EXTRACTABLE=FALSE`
-- The PIN is read from the `SOFTHSM2_PIN` environment variable (never hardcode in production)
+- There is no default PIN; for a service, provision a DPAPI-protected PIN with `tools/set_ksp_pin.ps1`
 - Sensitive memory is zeroed with `SecureZeroMemory()` after use
 
 ## Known limitations
 
-- SoftHSM2 does not support `CKM_RSA_X_509` (raw RSA) — not implemented
+- Raw RSA (`CKM_RSA_X_509`) is implemented but offered only when the token has it; SoftHSM2 2.7.0 does not
 - Private key import not supported (HSM by design)
-- Only one token/slot used (the first one with a token present)
+- One token by default (the first slot with a token). Choose another by label or slot, or give the machine and user scopes a token each
 - DES/3DES, DSA, PKCS#3 Diffie-Hellman and GOST are deliberately out of scope
   (deprecated, or outside the HLK test plan)
 - Raw hash and sign-with-integrated-hash PKCS#11 mechanisms are unreachable by
