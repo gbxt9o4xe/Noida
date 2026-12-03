@@ -9,6 +9,7 @@
 #include "../../src/pkcs11/p11_context.h"
 #include "../../src/pkcs11/p11_utils.h"
 #include "../../src/ksp/ksp_key.h"
+#include "../unit/create_finalize.h"
 #include "../../src/ksp/ksp_crypto.h"
 #include "../../src/ksp/ksp_properties.h"
 #include "../../src/ksp/ksp_provider.h"
@@ -269,7 +270,7 @@ int main(void)
     g_testCtx.pFunctionList = P11Mock_GetFunctionList();
     {
         NCRYPT_KEY_HANDLE hRsa = 0;
-        ss = KSP_CreatePersistedKey(hProv, &hRsa, ALG_RSA, L"RsaNoIv",
+        ss = CreateAndFinalize(hProv, &hRsa, ALG_RSA, L"RsaNoIv",
                                     AT_SIGNATURE, 0);
         ASSERT_OK("RSA key created", ss);
         ss = KSP_SetKeyProperty(hProv, hRsa, NCRYPT_INITIALIZATION_VECTOR,
@@ -412,7 +413,7 @@ int main(void)
     g_testCtx.pFunctionList = P11Mock_GetFunctionList();
     {
         NCRYPT_KEY_HANDLE hRsa = 0;
-        ss = KSP_CreatePersistedKey(hProv, &hRsa, ALG_RSA, L"RsaEnc",
+        ss = CreateAndFinalize(hProv, &hRsa, ALG_RSA, L"RsaEnc",
                                     AT_KEYEXCHANGE, 0);
         ASSERT_OK("RSA key created", ss);
 
@@ -449,7 +450,7 @@ int main(void)
     g_testCtx.pFunctionList = P11Mock_GetFunctionList();
 
     hKey = 0;
-    ss = KSP_CreatePersistedKey(hProv, &hKey, ALG_HMAC_SHA256,
+    ss = CreateAndFinalize(hProv, &hKey, ALG_HMAC_SHA256,
                                 L"HmacKey", AT_SIGNATURE, 0);
     ASSERT_OK("HMAC-SHA256 key created", ss);
     ASSERT_EQ("CKM_GENERIC_SECRET_KEY_GEN used",
@@ -567,7 +568,7 @@ int main(void)
                   (CK_MECHANISM_TYPE)CKM_AES_CMAC);
 
         P11Mock_ResetCalls();
-        ss = KSP_CreatePersistedKey(hProv, &hCmac, BCRYPT_AES_CMAC_ALGORITHM,
+        ss = CreateAndFinalize(hProv, &hCmac, BCRYPT_AES_CMAC_ALGORITHM,
                                     L"cmac-key", 0, 0);
         ASSERT_OK("CMAC key created", ss);
         ASSERT_EQ("generated with CKM_AES_KEY_GEN, not a generic secret",
@@ -633,7 +634,7 @@ int main(void)
         g_testCtx.pFunctionList = P11Mock_GetFunctionList();
         P11Mock_GetConfig()->cbSignature = 32;
 
-        ss = KSP_CreatePersistedKey(hProv, &hMacKey, ALG_HMAC_SHA256,
+        ss = CreateAndFinalize(hProv, &hMacKey, ALG_HMAC_SHA256,
                                     L"mac-signs", 0, 0);
         ASSERT_OK("HMAC key created", ss);
 
@@ -656,7 +657,7 @@ int main(void)
         hMacKey = 0;
         P11Mock_ResetCalls();
         P11Mock_GetConfig()->cbSignature = AES_BLOCK_SIZE;
-        ss = KSP_CreatePersistedKey(hProv, &hMacKey, BCRYPT_AES_CMAC_ALGORITHM,
+        ss = CreateAndFinalize(hProv, &hMacKey, BCRYPT_AES_CMAC_ALGORITHM,
                                     L"cmac-signs", 0, 0);
         ASSERT_OK("CMAC key created", ss);
         cbMac = 0;
@@ -712,7 +713,7 @@ int main(void)
             P11_ProbeCapabilities();
             P11Mock_GetConfig()->cbCiphertext = sizeof(abPlain);
 
-            ss = KSP_CreatePersistedKey(hProv, &h, ALG_AES, L"CfbKey", 0, 0);
+            ss = CreateAndFinalize(hProv, &h, ALG_AES, L"CfbKey", 0, 0);
             ASSERT_OK("AES key created", ss);
 
             ss = KSP_SetKeyProperty(hProv, h, NCRYPT_CHAINING_MODE_PROPERTY,
@@ -761,7 +762,7 @@ int main(void)
                                   sizeof(aNoCfb64) / sizeof(aNoCfb64[0]));
             P11_ProbeCapabilities();
 
-            ss = KSP_CreatePersistedKey(hProv, &h, ALG_AES, L"CfbKey2", 0, 0);
+            ss = CreateAndFinalize(hProv, &h, ALG_AES, L"CfbKey2", 0, 0);
             ASSERT_OK("AES key created", ss);
             (void)KSP_SetKeyProperty(hProv, h, NCRYPT_CHAINING_MODE_PROPERTY,
                     (PBYTE)BCRYPT_CHAIN_MODE_CFB,

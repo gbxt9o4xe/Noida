@@ -169,8 +169,7 @@ released memory.
 stateDiagram-v2
     [*] --> Allocated : KSP_CreatePersistedKey()
 
-    Allocated --> Generated : !PERSIST_ONLY\n(immediate C_GenerateKeyPair)
-    Allocated --> Partial : PERSIST_ONLY_FLAG\n(deferred generation)
+    Allocated --> Partial : always — nothing is generated at create
 
     Partial --> Modifiable : SetKeyProperty(LENGTH)
     Modifiable --> Partial : (can modify multiple times)

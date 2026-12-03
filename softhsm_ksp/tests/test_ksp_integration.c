@@ -310,6 +310,12 @@ static void test_create_ecdsa(void)
         ALG_ECDSA_P256, g_wszEcLabel, AT_SIGNATURE, 0);
     ASSERT_SS("KSP_CreatePersistedKey ECDSA_P256", ss);
     ASSERT("hKeyEc not null", g_hKeyEc != 0);
+
+    /* Creation generates nothing; the key exists after FinalizeKey. */
+    if (g_hKeyEc) {
+        ss = KSP_FinalizeKey(g_hProv, g_hKeyEc, 0);
+        ASSERT_SS("KSP_FinalizeKey ECDSA_P256", ss);
+    }
 }
 
 /* ── Test 11 : SignHash ECDSA ──────────────────────────────────────────── */

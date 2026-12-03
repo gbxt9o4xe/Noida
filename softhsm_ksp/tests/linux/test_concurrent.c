@@ -70,6 +70,7 @@
 #include "../../src/pkcs11/p11_session.h"
 #include "../../src/pkcs11/p11_utils.h"
 #include "../../src/ksp/ksp_key.h"
+#include "../unit/create_finalize.h"
 #include "../../src/ksp/ksp_crypto.h"
 #include "../../src/ksp/ksp_properties.h"
 #include "../../src/ksp/ksp_provider.h"
@@ -364,7 +365,7 @@ static SECURITY_STATUS MakeRsaKey(NCRYPT_KEY_HANDLE *phKey, LPCWSTR szName)
     if (KSP_OpenKey(g_hProv, &hOld, szName, 0, 0) == ERROR_SUCCESS)
         KSP_DeleteKey(g_hProv, hOld, 0);
 
-    ss = KSP_CreatePersistedKey(g_hProv, phKey, ALG_RSA, szName,
+    ss = CreateAndFinalize(g_hProv, phKey, ALG_RSA, szName,
                                 AT_SIGNATURE, 0);
     if (ss != ERROR_SUCCESS) {
         printf("      [CreatePersistedKey(%ls) = 0x%08lX]\n",

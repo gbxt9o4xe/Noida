@@ -137,6 +137,21 @@ BOOL P11_ExtractCertSubject(const BYTE *pbCert, DWORD cbCert,
  * with each other, which is the same property the real pair now has by
  * reading one table. The real functions are covered by the round-trip
  * test in test_mechanism_resolve.c, which links p11_utils.c. */
+/* NIST curves only — enough for the deferred-generation test to name a
+ * curve between create and finalize. The real table is covered by
+ * test_mechanism_resolve.c, which links p11_utils.c. */
+LPCWSTR P11_CurveNameToAlgId(LPCWSTR pszCurveName, BOOL bAgreement)
+{
+    if (!pszCurveName) return NULL;
+    if (_wcsicmp(pszCurveName, BCRYPT_ECC_CURVE_NISTP256) == 0)
+        return bAgreement ? ALG_ECDH_P256 : ALG_ECDSA_P256;
+    if (_wcsicmp(pszCurveName, BCRYPT_ECC_CURVE_NISTP384) == 0)
+        return bAgreement ? ALG_ECDH_P384 : ALG_ECDSA_P384;
+    if (_wcsicmp(pszCurveName, BCRYPT_ECC_CURVE_NISTP521) == 0)
+        return bAgreement ? ALG_ECDH_P521 : ALG_ECDSA_P521;
+    return NULL;
+}
+
 LPCWSTR P11_CurveAlgFromOid(const BYTE *pbOid, DWORD cbOid,
                             BOOL bDerive, DWORD *pdwBits)
 {
@@ -234,8 +249,10 @@ SECURITY_STATUS P11RvToSecStatus(CK_RV rv)
 }
 
 #include "../../src/ksp/ksp_key.h"
+#include "../unit/create_finalize.h"
 #include "../../src/ksp/ksp_provider.h"
 #include "../../src/pkcs11/p11_session.h"
+#include "../../src/ksp/ksp_properties.h"
 
 int main(void)
 {
@@ -352,25 +369,67 @@ int main(void)
     P11Mock_Reset();
     g_testCtx.pFunctionList = P11Mock_GetFunctionList();
 
-    /* Immediate RSA */
+    /* Generation waits for FinalizeKey — whatever the flags.
+     *
+     * CNG's contract is create, set properties, finalize: the key does not
+     * exist until NCryptFinalizeKey. The provider used to generate inside
+     * CreatePersistedKey unless NCRYPT_PERSIST_ONLY_FLAG was passed, a flag
+     * CNG does not define for that call and an ordinary caller never
+     * passes. So every property that shapes the key was refused afterwards
+     * as "already finalized": an RSA-4096 request silently produced the
+     * default size, and a generic ECDSA key failed outright because its
+     * curve was still unset at generation. Every test passed the flag. */
     hKey = 0;
     ss = KSP_CreatePersistedKey(hProv, &hKey, ALG_RSA, L"RsaKey",
         AT_SIGNATURE, 0);
-    ASSERT_OK("CreatePersistedKey RSA → OK", ss);
+    ASSERT_OK("CreatePersistedKey RSA, no flags → OK", ss);
     ASSERT_NOTNULL("hKey RSA non-null", (void *)(ULONG_PTR)hKey);
     {
         KSP_KEY *k = (KSP_KEY *)(ULONG_PTR)hKey;
-        ASSERT("bFinalized = TRUE", k->bFinalized == TRUE);
-        ASSERT_EQ("dwKeyBitLen = 2048 (default)", k->dwKeyBitLen, 2048U);
+        DWORD    dwBits = 3072;
+
+        ASSERT("not finalized yet", k->bFinalized == FALSE);
+        ASSERT_EQ("nothing generated at create",
+            P11Mock_GetCalls()->nGenerateKeyPair, 0);
+        ASSERT_EQ("dwKeyBitLen = 2048 (default) until told otherwise",
+            k->dwKeyBitLen, 2048U);
         ASSERT("dwKeySpec = AT_SIGNATURE", k->dwKeySpec == AT_SIGNATURE);
         ASSERT("szKeyName = RsaKey",
                _wcsicmp(k->szKeyName, L"RsaKey") == 0);
-        ASSERT_EQ("GenerateKeyPair called 1×",
+
+        ASSERT_OK("the length can still be set",
+            KSP_SetKeyProperty(hProv, hKey, NCRYPT_LENGTH_PROPERTY,
+                               (PBYTE)&dwBits, sizeof(dwBits), 0));
+        ASSERT_OK("FinalizeKey generates", KSP_FinalizeKey(hProv, hKey, 0));
+        ASSERT_EQ("GenerateKeyPair called 1×, at finalize",
             P11Mock_GetCalls()->nGenerateKeyPair, 1);
+        ASSERT("finalized", k->bFinalized == TRUE);
+        ASSERT_EQ("at the size that was asked for", k->dwKeyBitLen, 3072U);
     }
     KSP_Free((void *)(ULONG_PTR)hKey); hKey = 0;
 
-    /* RSA PERSIST_ONLY (deferred generation) */
+    /* A generic ECDSA key names its curve between create and finalize. */
+    P11Mock_Reset();
+    g_testCtx.pFunctionList = P11Mock_GetFunctionList();
+    hKey = 0;
+    ss = KSP_CreatePersistedKey(hProv, &hKey, BCRYPT_ECDSA_ALGORITHM,
+        L"GenericEc", AT_SIGNATURE, 0);
+    ASSERT_OK("CreatePersistedKey generic ECDSA, no flags → OK", ss);
+    if (ss == ERROR_SUCCESS) {
+        KSP_KEY *k = (KSP_KEY *)(ULONG_PTR)hKey;
+        const WCHAR wszCurve[] = BCRYPT_ECC_CURVE_NISTP384;
+
+        ASSERT_OK("the curve can be set",
+            KSP_SetKeyProperty(hProv, hKey, BCRYPT_ECC_CURVE_NAME,
+                               (PBYTE)wszCurve, sizeof(wszCurve), 0));
+        ASSERT_OK("FinalizeKey generates", KSP_FinalizeKey(hProv, hKey, 0));
+        ASSERT("on P-384", _wcsicmp(k->szAlgId, ALG_ECDSA_P384) == 0);
+        ASSERT_EQ("GenerateKeyPair called 1×",
+            P11Mock_GetCalls()->nGenerateKeyPair, 1);
+        KSP_Free((void *)(ULONG_PTR)hKey); hKey = 0;
+    }
+
+    /* NCRYPT_PERSIST_ONLY_FLAG still means the same as no flag here. */
     P11Mock_Reset();
     g_testCtx.pFunctionList = P11Mock_GetFunctionList();
     ss = KSP_CreatePersistedKey(hProv, &hKey, ALG_RSA, L"Deferred",
@@ -379,7 +438,6 @@ int main(void)
     {
         KSP_KEY *k = (KSP_KEY *)(ULONG_PTR)hKey;
         ASSERT("bFinalized = FALSE", k->bFinalized == FALSE);
-        ASSERT("bPersistOnly = TRUE", k->bPersistOnly == TRUE);
         ASSERT_EQ("GenerateKeyPair NOT called",
             P11Mock_GetCalls()->nGenerateKeyPair, 0);
     }
@@ -388,7 +446,7 @@ int main(void)
     /* EC P256 */
     P11Mock_Reset();
     g_testCtx.pFunctionList = P11Mock_GetFunctionList();
-    ss = KSP_CreatePersistedKey(hProv, &hKey, ALG_ECDSA_P256, L"EcKey",
+    ss = CreateAndFinalize(hProv, &hKey, ALG_ECDSA_P256, L"EcKey",
         AT_KEYEXCHANGE, 0);
     ASSERT_OK("CreatePersistedKey ECDSA_P256 → OK", ss);
     {
@@ -404,7 +462,7 @@ int main(void)
     /* EC P384 */
     P11Mock_Reset();
     g_testCtx.pFunctionList = P11Mock_GetFunctionList();
-    ss = KSP_CreatePersistedKey(hProv, &hKey, ALG_ECDSA_P384, L"P384Key",
+    ss = CreateAndFinalize(hProv, &hKey, ALG_ECDSA_P384, L"P384Key",
         0, 0);
     ASSERT_OK("CreatePersistedKey ECDSA_P384 → OK", ss);
     {
@@ -426,20 +484,20 @@ int main(void)
     KSP_Free((void *)(ULONG_PTR)hKey); hKey = 0;
 
     /* Unknown algorithm */
-    ss = KSP_CreatePersistedKey(hProv, &hKey, L"DES", L"k", 0, 0);
+    ss = CreateAndFinalize(hProv, &hKey, L"DES", L"k", 0, 0);
     ASSERT_EQ("Unknown alg → NTE_BAD_ALGID",
         ss, (SECURITY_STATUS)NTE_BAD_ALGID);
 
     /* Invalid parameters */
-    ss = KSP_CreatePersistedKey(hProv, NULL, ALG_RSA, L"k", 0, 0);
+    ss = CreateAndFinalize(hProv, NULL, ALG_RSA, L"k", 0, 0);
     ASSERT_EQ("phKey=NULL → NTE_INVALID_PARAMETER",
         ss, (SECURITY_STATUS)NTE_INVALID_PARAMETER);
 
-    ss = KSP_CreatePersistedKey(hProv, &hKey, NULL, L"k", 0, 0);
+    ss = CreateAndFinalize(hProv, &hKey, NULL, L"k", 0, 0);
     ASSERT_EQ("pszAlgId=NULL → NTE_INVALID_PARAMETER",
         ss, (SECURITY_STATUS)NTE_INVALID_PARAMETER);
 
-    ss = KSP_CreatePersistedKey(0, &hKey, ALG_RSA, L"k", 0, 0);
+    ss = CreateAndFinalize(0, &hKey, ALG_RSA, L"k", 0, 0);
     ASSERT_EQ("hProv=0 → NTE_INVALID_PARAMETER",
         ss, (SECURITY_STATUS)NTE_INVALID_PARAMETER);
 
@@ -447,7 +505,7 @@ int main(void)
     P11Mock_Reset();
     g_testCtx.pFunctionList = P11Mock_GetFunctionList();
     P11Mock_GetConfig()->rv_GenerateKeyPair = CKR_FUNCTION_FAILED;
-    ss = KSP_CreatePersistedKey(hProv, &hKey, ALG_RSA, L"BadKey",
+    ss = CreateAndFinalize(hProv, &hKey, ALG_RSA, L"BadKey",
         AT_SIGNATURE, 0);
     ASSERT_ERR("GenerateKeyPair fails → error", ss);
     ASSERT_EQ("hKey remains 0 after error", hKey, (NCRYPT_KEY_HANDLE)0);
@@ -456,7 +514,7 @@ int main(void)
     P11Mock_Reset();
     g_testCtx.pFunctionList = P11Mock_GetFunctionList();
     P11Mock_GetConfig()->rv_GenerateKeyPair = CKR_FUNCTION_FAILED;
-    ss = KSP_CreatePersistedKey(hProv, &hKey, ALG_ECDSA_P256, L"BadEC",
+    ss = CreateAndFinalize(hProv, &hKey, ALG_ECDSA_P256, L"BadEC",
         0, 0);
     ASSERT_ERR("GenerateKeyPair EC fails → error", ss);
 
@@ -549,7 +607,7 @@ int main(void)
 
     /* Key with priv + pub handles (immediately generated) */
     NCRYPT_KEY_HANDLE hDel = 0;
-    ss = KSP_CreatePersistedKey(hProv, &hDel, ALG_RSA, L"DelKey",
+    ss = CreateAndFinalize(hProv, &hDel, ALG_RSA, L"DelKey",
         AT_SIGNATURE, 0);
     ASSERT_OK("Create key for deletion", ss);
 
@@ -564,7 +622,7 @@ int main(void)
     P11Mock_Reset();
     g_testCtx.pFunctionList = P11Mock_GetFunctionList();
     NCRYPT_KEY_HANDLE hPrivOnly = 0;
-    KSP_CreatePersistedKey(hProv, &hPrivOnly, ALG_RSA, L"PrivOnly",
+    CreateAndFinalize(hProv, &hPrivOnly, ALG_RSA, L"PrivOnly",
         AT_SIGNATURE, 0);
     ((KSP_KEY *)(ULONG_PTR)hPrivOnly)->hPubKey = CK_INVALID_HANDLE;
 
@@ -1073,7 +1131,7 @@ int main(void)
     g_testCtx.pFunctionList = P11Mock_GetFunctionList();
     {
         NCRYPT_KEY_HANDLE h = 0;
-        ss = KSP_CreatePersistedKey(hProv, &h, ALG_AES, L"AesDel",
+        ss = CreateAndFinalize(hProv, &h, ALG_AES, L"AesDel",
                                     AT_KEYEXCHANGE, 0);
         ASSERT_OK("AES key created", ss);
         ASSERT_EQ("C_GenerateKey used, not C_GenerateKeyPair",
@@ -1094,7 +1152,7 @@ int main(void)
     P11Mock_GetConfig()->rv_GenerateKey = CKR_DEVICE_ERROR;
     {
         NCRYPT_KEY_HANDLE h = 0;
-        ss = KSP_CreatePersistedKey(hProv, &h, ALG_AES, L"AesFail",
+        ss = CreateAndFinalize(hProv, &h, ALG_AES, L"AesFail",
                                     AT_KEYEXCHANGE, 0);
         ASSERT_ERR("C_GenerateKey failure propagates", ss);
     }
@@ -1104,7 +1162,7 @@ int main(void)
     g_testCtx.pFunctionList = P11Mock_GetFunctionList();
     {
         NCRYPT_KEY_HANDLE h = 0;
-        ss = KSP_CreatePersistedKey(hProv, &h, L"DSA", L"DsaKey",
+        ss = CreateAndFinalize(hProv, &h, L"DSA", L"DsaKey",
                                     AT_SIGNATURE, 0);
         ASSERT_EQ("DSA → NTE_BAD_ALGID", ss, (SECURITY_STATUS)NTE_BAD_ALGID);
         ASSERT_EQ("No key generated", P11Mock_GetCalls()->nGenerateKeyPair, 0);
@@ -1117,7 +1175,7 @@ int main(void)
     g_testCtx.pFunctionList = P11Mock_GetFunctionList();
     {
         NCRYPT_KEY_HANDLE h = 0;
-        ss = KSP_CreatePersistedKey(hProv, &h, ALG_ECDSA_P521, L"P521Gen",
+        ss = CreateAndFinalize(hProv, &h, ALG_ECDSA_P521, L"P521Gen",
                                     AT_SIGNATURE, 0);
         ASSERT_OK("ECDSA P-521 key created", ss);
         {
@@ -1134,7 +1192,7 @@ int main(void)
     {
         NCRYPT_KEY_HANDLE h = 0;
         /* ECDH keys are key-agreement keys even when AT_SIGNATURE is asked */
-        ss = KSP_CreatePersistedKey(hProv, &h, ALG_ECDH_P384, L"EcdhGen",
+        ss = CreateAndFinalize(hProv, &h, ALG_ECDH_P384, L"EcdhGen",
                                     AT_SIGNATURE, 0);
         ASSERT_OK("ECDH P-384 key created", ss);
         {
@@ -1153,7 +1211,7 @@ int main(void)
     g_testCtx.pFunctionList = P11Mock_GetFunctionList();
     {
         NCRYPT_KEY_HANDLE h = 0;
-        ss = KSP_CreatePersistedKey(hProv, &h, ALG_ECDSA_SECP256K1,
+        ss = CreateAndFinalize(hProv, &h, ALG_ECDSA_SECP256K1,
                                     L"K1Gen", AT_SIGNATURE, 0);
         ASSERT_OK("secp256k1 key created", ss);
         ASSERT("secp256k1 handle non-null", h != 0);
@@ -1176,7 +1234,7 @@ int main(void)
     {
         /* HMAC-SHA224 rounds out the HMAC family. */
         NCRYPT_KEY_HANDLE h = 0;
-        ss = KSP_CreatePersistedKey(hProv, &h, ALG_HMAC_SHA224,
+        ss = CreateAndFinalize(hProv, &h, ALG_HMAC_SHA224,
                                     L"Hmac224", AT_SIGNATURE, 0);
         ASSERT_OK("HMAC-SHA224 key created", ss);
         ASSERT("HMAC-SHA224 handle non-null", h != 0);
@@ -1191,7 +1249,7 @@ int main(void)
         NCRYPT_KEY_HANDLE h = 0;
         P11Mock_Reset();
         g_testCtx.pFunctionList = P11Mock_GetFunctionList();
-        ss = KSP_CreatePersistedKey(hProv, &h, ALG_RSA, L"RsaExp",
+        ss = CreateAndFinalize(hProv, &h, ALG_RSA, L"RsaExp",
                                     AT_SIGNATURE, 0);
         ASSERT_OK("RSA key created", ss);
         ASSERT("RSA handle non-null", h != 0);
@@ -1246,7 +1304,7 @@ int main(void)
     {
         /* A user key's CKA_LABEL carries the "u/" prefix. */
         NCRYPT_KEY_HANDLE h = 0;
-        ss = KSP_CreatePersistedKey(hProv, &h, ALG_RSA, L"mykey",
+        ss = CreateAndFinalize(hProv, &h, ALG_RSA, L"mykey",
                                     AT_SIGNATURE, 0);
         ASSERT_OK("Create a user-scope key", ss);
         ASSERT_STR("Label is prefixed u/",
@@ -1259,7 +1317,7 @@ int main(void)
     {
         /* The same name in machine scope is a different object. */
         NCRYPT_KEY_HANDLE h = 0;
-        ss = KSP_CreatePersistedKey(hProv, &h, ALG_RSA, L"mykey",
+        ss = CreateAndFinalize(hProv, &h, ALG_RSA, L"mykey",
                                     AT_SIGNATURE, NCRYPT_MACHINE_KEY_FLAG);
         ASSERT_OK("Create a machine-scope key of the same name", ss);
         ASSERT_STR("Label is prefixed m/",
@@ -1276,7 +1334,7 @@ int main(void)
     {
         /* Symmetric keys take the same treatment. */
         NCRYPT_KEY_HANDLE h = 0;
-        ss = KSP_CreatePersistedKey(hProv, &h, ALG_AES, L"aeskey",
+        ss = CreateAndFinalize(hProv, &h, ALG_AES, L"aeskey",
                                     AT_KEYEXCHANGE, NCRYPT_MACHINE_KEY_FLAG);
         ASSERT_OK("Create a machine-scope AES key", ss);
         ASSERT_STR("AES label is prefixed m/",
@@ -1368,7 +1426,7 @@ int main(void)
         NCRYPT_KEY_HANDLE h = 0;
         ResetFind();
         ASSERT_OK("A free name still creates",
-            KSP_CreatePersistedKey(hProv, &h, BCRYPT_RSA_ALGORITHM,
+            CreateAndFinalize(hProv, &h, BCRYPT_RSA_ALGORITHM,
                                    L"freename", AT_SIGNATURE, 0));
         ASSERT_EQ("and the key was generated",
             P11Mock_GetCalls()->nGenerateKeyPair, 1);
@@ -1383,7 +1441,7 @@ int main(void)
         NCRYPT_KEY_HANDLE h = 0;
         ResetFind();
         ASSERT_EQ("A taken name → NTE_EXISTS",
-            KSP_CreatePersistedKey(hProv, &h, BCRYPT_RSA_ALGORITHM,
+            CreateAndFinalize(hProv, &h, BCRYPT_RSA_ALGORITHM,
                                    L"taken", AT_SIGNATURE, 0),
             (SECURITY_STATUS)NTE_EXISTS);
         ASSERT_EQ("and NOTHING was generated",
@@ -1402,7 +1460,7 @@ int main(void)
         NCRYPT_KEY_HANDLE h = 0;
         ResetFind();
         ASSERT_OK("OVERWRITE on a taken name succeeds",
-            KSP_CreatePersistedKey(hProv, &h, BCRYPT_RSA_ALGORITHM,
+            CreateAndFinalize(hProv, &h, BCRYPT_RSA_ALGORITHM,
                                    L"taken", AT_SIGNATURE,
                                    NCRYPT_OVERWRITE_KEY_FLAG));
         ASSERT_EQ("the new key was generated",
@@ -1428,7 +1486,7 @@ int main(void)
         NCRYPT_KEY_HANDLE h = 0;
         ResetFind();
         ASSERT_ERR("OVERWRITE with a failing generation fails",
-            KSP_CreatePersistedKey(hProv, &h, BCRYPT_RSA_ALGORITHM,
+            CreateAndFinalize(hProv, &h, BCRYPT_RSA_ALGORITHM,
                                    L"taken", AT_SIGNATURE,
                                    NCRYPT_OVERWRITE_KEY_FLAG));
         ASSERT_EQ("and the key it would have replaced is UNTOUCHED",
@@ -1444,7 +1502,7 @@ int main(void)
         NCRYPT_KEY_HANDLE h = 0;
         ResetFind();
         ASSERT_OK("An unnamed key ignores the existence check",
-            KSP_CreatePersistedKey(hProv, &h, BCRYPT_RSA_ALGORITHM,
+            CreateAndFinalize(hProv, &h, BCRYPT_RSA_ALGORITHM,
                                    NULL, AT_SIGNATURE, 0));
         ASSERT_EQ("and never searched the token for a name",
             P11Mock_GetCalls()->nFindObjectsInit, 0);

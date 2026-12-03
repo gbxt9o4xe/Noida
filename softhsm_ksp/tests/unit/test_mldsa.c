@@ -22,6 +22,7 @@
 #include "../../src/pkcs11/p11_caps.h"
 #include "../../src/pkcs11/p11_utils.h"
 #include "../../src/ksp/ksp_key.h"
+#include "../unit/create_finalize.h"
 #include "../../src/ksp/ksp_crypto.h"
 #include "../../src/ksp/ksp_properties.h"
 #include "../../src/ksp/ksp_provider.h"
@@ -391,7 +392,7 @@ int main(void)
     /* Without NCRYPT_PERSIST_ONLY_FLAG the key is generated during the
      * create call, so the refusal surfaces there. */
     hKey = 0;
-    ss = KSP_CreatePersistedKey(hProv, &hKey, ALG_MLDSA_65, L"pqc-key", 0, 0);
+    ss = CreateAndFinalize(hProv, &hKey, ALG_MLDSA_65, L"pqc-key", 0, 0);
     ASSERT_EQ("Immediate CreatePersistedKey → NTE_NOT_SUPPORTED without ML-DSA",
         ss, (SECURITY_STATUS)NTE_NOT_SUPPORTED);
     ASSERT_EQ("and no key pair was generated",

@@ -1082,7 +1082,6 @@ SECURITY_STATUS WINAPI KSP_CreatePersistedKey(
     KSP_KEY         *pKey = NULL;
     P11_CONTEXT     *pCtx = P11_GetContext();
     SECURITY_STATUS  ss;
-    BOOL             bPersistOnly;
 
     LOG_ENTER("KSP_CreatePersistedKey");
 
@@ -1187,25 +1186,21 @@ SECURITY_STATUS WINAPI KSP_CreatePersistedKey(
         }
     }
 
-    bPersistOnly = (dwFlags & NCRYPT_PERSIST_ONLY_FLAG) != 0;
-
-    if (!bPersistOnly) {
-        /* Generate immediately */
-        ss = GenerateForAlg(pKey);
-
-        if (ss != ERROR_SUCCESS) {
-            /* The per-key PIN is the only secret this structure holds. */
-    SecureZeroMemory(pKey->szKeyPin, sizeof(pKey->szKeyPin));
-    KSP_Free(pKey);
-            LOG_LEAVE("KSP_CreatePersistedKey", ss);
-            return ss;
-        }
-        pKey->bFinalized = TRUE;
-        DestroyOverwrittenObjects(pKey);
-    } else {
-        pKey->bPersistOnly = TRUE;
-    }
-
+    /* Nothing is generated here. CNG's contract is create, set the
+     * properties that shape the key, then NCryptFinalizeKey — and the key
+     * does not exist until that last call. KSP_FinalizeKey generates.
+     *
+     * This used to generate immediately unless NCRYPT_PERSIST_ONLY_FLAG was
+     * passed, a flag CNG does not define for this call and an ordinary
+     * caller never sets. Every property set afterwards was then refused as
+     * "already finalized": a request for RSA-4096 silently produced the
+     * default 2048, an export policy could never be applied, and a generic
+     * ECDSA/ECDH key failed outright because its curve was still unset at
+     * generation. Every test passed the flag, which is how it survived.
+     *
+     * The flag is now accepted and ignored. Deferral also keeps the
+     * overwrite ordering intact: replaced objects are destroyed by
+     * KSP_FinalizeKey only after the new key has generated. */
     *phKey = (NCRYPT_KEY_HANDLE)(ULONG_PTR)pKey;
 
     LOG_INFO("KSP_CreatePersistedKey: '%ls' created", pKey->szKeyName);

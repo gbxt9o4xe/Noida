@@ -33,6 +33,7 @@
 #include "../../src/pkcs11/p11_context.h"
 #include "../../src/pkcs11/p11_session.h"
 #include "../../src/ksp/ksp_key.h"
+#include "../unit/create_finalize.h"
 #include "../../src/ksp/ksp_crypto.h"
 #include "../../src/ksp/ksp_properties.h"
 #include "../../src/ksp/ksp_provider.h"
@@ -179,7 +180,7 @@ int main(int argc, char **argv)
         ASSERT_OK("OpenProvider still succeeds — it needs no token",
                   KSP_OpenProvider(&hProv, KSP_PROVIDER_NAME, 0));
 
-        ss = KSP_CreatePersistedKey(hProv, &hKey, BCRYPT_RSA_ALGORITHM,
+        ss = CreateAndFinalize(hProv, &hKey, BCRYPT_RSA_ALGORITHM,
                                     L"adcs-nopin", AT_SIGNATURE,
                                     NCRYPT_MACHINE_KEY_FLAG);
         ASSERT_ERR("but the first operation needing the token fails", ss);
@@ -211,10 +212,9 @@ int main(int argc, char **argv)
         NCRYPT_SUPPORTED_LENGTHS lens;
         DWORD                    cb = 0;
 
-        ASSERT_OK("Create a deferred RSA key to ask about",
+        ASSERT_OK("Create an RSA key to ask about (nothing is generated)",
             KSP_CreatePersistedKey(hProv, &hProbe, BCRYPT_RSA_ALGORITHM,
-                                   NULL, AT_SIGNATURE,
-                                   NCRYPT_PERSIST_ONLY_FLAG));
+                                   NULL, AT_SIGNATURE, 0));
 
         memset(&lens, 0xAA, sizeof(lens));
         ASSERT_OK("NCRYPT_LENGTHS_PROPERTY answers",
@@ -239,11 +239,15 @@ int main(int argc, char **argv)
         NCRYPT_KEY_HANDLE hKey = 0;
         DWORD             dwBits = 4096;
 
-        ASSERT_OK("Create the CA key, deferred so the size can be set",
+        /* With the flags certsrv passes: NCRYPT_MACHINE_KEY_FLAG and no
+         * NCRYPT_PERSIST_ONLY_FLAG. The size is set afterwards, which only
+         * works because creation generates nothing. This suite used to
+         * pass the flag, so it never saw that the provider generated a
+         * 2048-bit key here and refused the 4096 that followed. */
+        ASSERT_OK("Create the CA key with certsrv's flags",
             KSP_CreatePersistedKey(hProv, &hKey, BCRYPT_RSA_ALGORITHM,
                                    CA_KEY_NAME, AT_SIGNATURE,
-                                   NCRYPT_MACHINE_KEY_FLAG |
-                                   NCRYPT_PERSIST_ONLY_FLAG));
+                                   NCRYPT_MACHINE_KEY_FLAG));
         ASSERT_OK("Set 4096 bits",
             KSP_SetKeyProperty(hProv, hKey, NCRYPT_LENGTH_PROPERTY,
                                (PBYTE)&dwBits, sizeof(dwBits), 0));
@@ -364,7 +368,7 @@ int main(int argc, char **argv)
         NCRYPT_KEY_HANDLE hKey = 0;
 
         ASSERT_EQ("Creating over the CA key → NTE_EXISTS",
-            KSP_CreatePersistedKey(hProv, &hKey, BCRYPT_RSA_ALGORITHM,
+            CreateAndFinalize(hProv, &hKey, BCRYPT_RSA_ALGORITHM,
                                    CA_KEY_NAME, AT_SIGNATURE,
                                    NCRYPT_MACHINE_KEY_FLAG),
             (SECURITY_STATUS)NTE_EXISTS);
@@ -390,8 +394,7 @@ int main(int argc, char **argv)
             KSP_CreatePersistedKey(hProv, &hKey, BCRYPT_RSA_ALGORITHM,
                                    CA_KEY_NAME, AT_SIGNATURE,
                                    NCRYPT_MACHINE_KEY_FLAG |
-                                   NCRYPT_OVERWRITE_KEY_FLAG |
-                                   NCRYPT_PERSIST_ONLY_FLAG));
+                                   NCRYPT_OVERWRITE_KEY_FLAG));
         ASSERT_OK("Set the size",
             KSP_SetKeyProperty(hProv, hKey, NCRYPT_LENGTH_PROPERTY,
                                (PBYTE)&dwBits, sizeof(dwBits), 0));

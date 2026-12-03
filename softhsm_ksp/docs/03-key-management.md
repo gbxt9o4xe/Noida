@@ -86,7 +86,20 @@ seconds on SoftHSM2 and 16384 bits can take several minutes, during which
 
 ---
 
-## CreatePersistedKey — RSA
+## CreatePersistedKey + FinalizeKey — RSA
+
+**`NCryptCreatePersistedKey` generates nothing.** The key exists only after
+`NCryptFinalizeKey`, which is where `C_GenerateKeyPair` happens, so every
+property that shapes the key (length, curve, export policy, public
+exponent) can be set in between. `NCRYPT_PERSIST_ONLY_FLAG` is accepted and
+ignored: CNG does not define it for this call.
+
+Until session 21 the provider generated **at create** unless that flag was
+passed. An ordinary caller never passes it, so a request for RSA-4096 got
+the default 2048-bit key and the `NCryptSetProperty` that followed was
+refused as already finalized; a generic `ECDSA` key failed outright with
+its curve unset. Every test passed the flag. The ADCS suite now creates the
+CA key with certsrv's flags, and with the old code it fails exactly there.
 
 ```mermaid
 sequenceDiagram
@@ -101,7 +114,12 @@ sequenceDiagram
 
     KSP->>KSP: AllocZero(KSP_KEY)<br/>szAlgId="RSA"<br/>szKeyName="MyKey"<br/>dwKeyBitLen=2048 (default)<br/>dwKeySpec=AT_SIGNATURE<br/>bFinalized=FALSE
 
-    note over KSP: dwFlags does not contain NCRYPT_PERSIST_ONLY_FLAG<br/>→ immediate generation
+    note over KSP: nothing is generated at create
+    KSP-->>NCrypt: hKey, ERROR_SUCCESS
+    NCrypt-->>App: hKey, ERROR_SUCCESS
+
+    App->>NCrypt: NCryptFinalizeKey(hKey, 0)
+    NCrypt->>KSP: KSP_FinalizeKey(hProv, hKey, 0)
 
     KSP->>Session: P11_AcquireSession(&hSession)
     Session-->>KSP: hSession
@@ -116,13 +134,13 @@ sequenceDiagram
 
     KSP->>KSP: pKey->hPrivKey=0x06<br/>pKey->hPubKey=0x05<br/>pKey->bFinalized=TRUE
 
-    KSP-->>NCrypt: hKey = (NCRYPT_KEY_HANDLE)pKey, ERROR_SUCCESS
-    NCrypt-->>App: hKey, ERROR_SUCCESS
+    KSP-->>NCrypt: ERROR_SUCCESS
+    NCrypt-->>App: ERROR_SUCCESS
 ```
 
 ---
 
-## CreatePersistedKey — ECDSA P-256 (deferred mode)
+## CreatePersistedKey — ECDSA P-256, with a property set before finalize
 
 ```mermaid
 sequenceDiagram
@@ -132,10 +150,10 @@ sequenceDiagram
     participant Session as p11_session.c
     participant HSM as SoftHSM2
 
-    App->>NCrypt: NCryptCreatePersistedKey(hProv, &hKey,<br/>"ECDSA_P256", "EcKey",<br/>AT_SIGNATURE, NCRYPT_PERSIST_ONLY_FLAG)
-    NCrypt->>KSP: KSP_CreatePersistedKey(..., NCRYPT_PERSIST_ONLY_FLAG)
+    App->>NCrypt: NCryptCreatePersistedKey(hProv, &hKey,<br/>"ECDSA_P256", "EcKey",<br/>AT_SIGNATURE, 0)
+    NCrypt->>KSP: KSP_CreatePersistedKey(..., 0)
 
-    KSP->>KSP: AllocZero(KSP_KEY)<br/>bFinalized=FALSE<br/>bPersistOnly=TRUE<br/>(NO generation)
+    KSP->>KSP: AllocZero(KSP_KEY)<br/>bFinalized=FALSE<br/>(NO generation)
 
     KSP-->>NCrypt: hKey, ERROR_SUCCESS
 

@@ -31,6 +31,7 @@
 #include "../../src/pkcs11/p11_session.h"
 #include "../../src/pkcs11/p11_utils.h"
 #include "../../src/ksp/ksp_key.h"
+#include "../unit/create_finalize.h"
 #include "../../src/ksp/ksp_crypto.h"
 #include "../../src/ksp/ksp_properties.h"
 #include "../../src/ksp/ksp_provider.h"
@@ -223,7 +224,7 @@ int main(void)
         }
     }
 
-    ss = KSP_CreatePersistedKey(hProv, &hKey, ALG_RSA, L"phase7-rsa", 0, 0);
+    ss = CreateAndFinalize(hProv, &hKey, ALG_RSA, L"phase7-rsa", 0, 0);
     ASSERT_OK("RSA-2048 generated on the token", ss);
     ASSERT("Key handle returned", hKey != 0);
 
@@ -300,7 +301,7 @@ int main(void)
                 KSP_DeleteKey(hProv, hOld, 0);
         }
 
-        ss = KSP_CreatePersistedKey(hProv, &hEc, ALG_ECDSA_P256,
+        ss = CreateAndFinalize(hProv, &hEc, ALG_ECDSA_P256,
                                     L"phase7-ec", 0, 0);
         ASSERT_OK("P-256 key generated on the token", ss);
 
@@ -343,10 +344,10 @@ int main(void)
                 KSP_DeleteKey(hProv, hOld, 0);
         }
 
-        ss = KSP_CreatePersistedKey(hProv, &hAlice, ALG_ECDH_P256,
+        ss = CreateAndFinalize(hProv, &hAlice, ALG_ECDH_P256,
                                     L"phase7-dh-a", 0, 0);
         ASSERT_OK("ECDH P-256 key A generated", ss);
-        ss = KSP_CreatePersistedKey(hProv, &hBob, ALG_ECDH_P256,
+        ss = CreateAndFinalize(hProv, &hBob, ALG_ECDH_P256,
                                     L"phase7-dh-b", 0, 0);
         ASSERT_OK("ECDH P-256 key B generated", ss);
 
@@ -439,7 +440,7 @@ int main(void)
                 KSP_DeleteKey(hProv, hOld, 0);
         }
 
-        ss = KSP_CreatePersistedKey(hProv, &hAes, ALG_AES, L"phase7-aes", 0, 0);
+        ss = CreateAndFinalize(hProv, &hAes, ALG_AES, L"phase7-aes", 0, 0);
         ASSERT_OK("AES-256 key generated on the token", ss);
 
         ss = KSP_SetKeyProperty(hProv, hAes, NCRYPT_CHAINING_MODE_PROPERTY,
@@ -502,7 +503,7 @@ int main(void)
                 KSP_DeleteKey(hProv, hOld, 0);
         }
 
-        ss = KSP_CreatePersistedKey(hProv, &hCertKey, ALG_RSA,
+        ss = CreateAndFinalize(hProv, &hCertKey, ALG_RSA,
                                     L"phase7-cert", 0, 0);
         ASSERT_OK("Key for enrolment generated", ss);
 
@@ -553,7 +554,7 @@ int main(void)
         ASSERT("The token implements CKM_AES_CMAC",
                P11_HasMechanism(CKM_AES_CMAC));
 
-        ss = KSP_CreatePersistedKey(hProv, &hCmac, BCRYPT_AES_CMAC_ALGORITHM,
+        ss = CreateAndFinalize(hProv, &hCmac, BCRYPT_AES_CMAC_ALGORITHM,
                                     L"phase7-cmac", 0, 0);
         ASSERT_OK("CMAC key generated on the token", ss);
 
@@ -599,7 +600,7 @@ int main(void)
                 KSP_DeleteKey(hProv, hOld, 0);
         }
 
-        ss = KSP_CreatePersistedKey(hProv, &hMac, ALG_HMAC_SHA256,
+        ss = CreateAndFinalize(hProv, &hMac, ALG_HMAC_SHA256,
                                     L"phase7-hmac", 0, 0);
         ASSERT_OK("HMAC-SHA256 key generated on the token", ss);
 
@@ -632,9 +633,9 @@ int main(void)
         ASSERT("The token implements CKM_AES_KEY_WRAP",
                P11_HasMechanism(CKM_AES_KEY_WRAP));
 
-        ss = KSP_CreatePersistedKey(hProv, &hKek, ALG_AES, L"phase7-kek", 0, 0);
+        ss = CreateAndFinalize(hProv, &hKek, ALG_AES, L"phase7-kek", 0, 0);
         ASSERT_OK("Key-encryption key generated", ss);
-        ss = KSP_CreatePersistedKey(hProv, &hTarget, ALG_AES,
+        ss = CreateAndFinalize(hProv, &hTarget, ALG_AES,
                                     L"phase7-wrapped", 0, 0);
         ASSERT_OK("Target key generated", ss);
 
@@ -740,7 +741,7 @@ int main(void)
                 KSP_DeleteKey(hProv, hOld, 0);
         }
 
-        ss = KSP_CreatePersistedKey(hProv, &hPinKey, ALG_RSA,
+        ss = CreateAndFinalize(hProv, &hPinKey, ALG_RSA,
                                     L"phase7-pin", 0, 0);
         ASSERT_OK("Key generated", ss);
 
@@ -789,7 +790,7 @@ int main(void)
          * token can produce its own ciphertext — no second crypto library
          * in the test, and the bytes under test come from the same
          * implementation that must undo them. */
-        ss = KSP_CreatePersistedKey(hProv, &hDec, ALG_RSA, L"phase7-dec",
+        ss = CreateAndFinalize(hProv, &hDec, ALG_RSA, L"phase7-dec",
                                     AT_KEYEXCHANGE, 0);
         ASSERT_OK("RSA key-exchange key generated", ss);
 
@@ -898,7 +899,7 @@ int main(void)
                 KSP_DeleteKey(hProv, hOld, 0);
         }
 
-        ss = KSP_CreatePersistedKey(hProv, &hPss, ALG_RSA, L"phase7-pss", 0, 0);
+        ss = CreateAndFinalize(hProv, &hPss, ALG_RSA, L"phase7-pss", 0, 0);
         ASSERT_OK("RSA signing key generated", ss);
 
         cbSig = 0;
@@ -943,7 +944,7 @@ int main(void)
                 KSP_DeleteKey(hProv, hOld, 0);
         }
 
-        ss = KSP_CreatePersistedKey(hProv, &hAes, ALG_AES, L"phase7-modes",
+        ss = CreateAndFinalize(hProv, &hAes, ALG_AES, L"phase7-modes",
                                     0, 0);
         ASSERT_OK("AES key generated", ss);
 
@@ -1090,10 +1091,10 @@ int main(void)
                 KSP_DeleteKey(hProv, hOld, 0);
         }
 
-        ss = KSP_CreatePersistedKey(hProv, &hUser, ALG_ECDSA_P256,
+        ss = CreateAndFinalize(hProv, &hUser, ALG_ECDSA_P256,
                                     L"phase7-scope", 0, 0);
         ASSERT_OK("User-scoped key created", ss);
-        ss = KSP_CreatePersistedKey(hProv, &hMachine, ALG_ECDSA_P256,
+        ss = CreateAndFinalize(hProv, &hMachine, ALG_ECDSA_P256,
                                     L"phase7-scope", 0,
                                     NCRYPT_MACHINE_KEY_FLAG);
         ASSERT_OK("Machine-scoped key of the SAME name created", ss);
@@ -1161,10 +1162,10 @@ int main(void)
                 KSP_DeleteKey(hProv, hOld, 0);
         }
 
-        ss = KSP_CreatePersistedKey(hProv, &hA, ALG_ECDH_X25519,
+        ss = CreateAndFinalize(hProv, &hA, ALG_ECDH_X25519,
                                     L"phase7-x-a", 0, 0);
         ASSERT_OK("X25519 key A generated on the token", ss);
-        ss = KSP_CreatePersistedKey(hProv, &hB, ALG_ECDH_X25519,
+        ss = CreateAndFinalize(hProv, &hB, ALG_ECDH_X25519,
                                     L"phase7-x-b", 0, 0);
         ASSERT_OK("X25519 key B generated on the token", ss);
 
@@ -1318,7 +1319,7 @@ int main(void)
                     KSP_DeleteKey(hProv, hOld, 0);
             }
 
-            ss = KSP_CreatePersistedKey(hProv, &hEd, aCurves[i].szAlg,
+            ss = CreateAndFinalize(hProv, &hEd, aCurves[i].szAlg,
                                         aCurves[i].szName, 0, 0);
 
             if (!bHasEddsa) {
@@ -1432,7 +1433,7 @@ int main(void)
                     KSP_DeleteKey(hProv, hOld, 0);
             }
 
-            ss = KSP_CreatePersistedKey(hProv, &hMl, aSets[i].szAlg,
+            ss = CreateAndFinalize(hProv, &hMl, aSets[i].szAlg,
                                         aSets[i].szName, 0, 0);
 
             if (!bHasMlDsa) {
@@ -1534,7 +1535,7 @@ int main(void)
                     == ERROR_SUCCESS)
                 KSP_DeleteKey(hProv, hOld, 0);
 
-            ss = KSP_CreatePersistedKey(hProv, &hRsa, ALG_RSA,
+            ss = CreateAndFinalize(hProv, &hRsa, ALG_RSA,
                                         L"phase6-rawrsa", AT_KEYEXCHANGE, 0);
             ASSERT_OK("RSA key for raw operations", ss);
 
@@ -1587,7 +1588,7 @@ int main(void)
                     == ERROR_SUCCESS)
                 KSP_DeleteKey(hProv, hOld, 0);
 
-            ss = KSP_CreatePersistedKey(hProv, &hAes, ALG_AES,
+            ss = CreateAndFinalize(hProv, &hAes, ALG_AES,
                                         L"phase6-modes", 0, 0);
             ASSERT_OK("AES key for CCM and CFB", ss);
 
@@ -1878,7 +1879,7 @@ int main(void)
                     == ERROR_SUCCESS)
                 KSP_DeleteKey(hProv, hOld, 0);
 
-            ss = KSP_CreatePersistedKey(hProv, &hK, aCases[i].szAlg,
+            ss = CreateAndFinalize(hProv, &hK, aCases[i].szAlg,
                                         aCases[i].szName, AT_SIGNATURE, 0);
             ASSERT_OK("Key generated for verification", ss);
             if (ss != ERROR_SUCCESS)
@@ -1961,7 +1962,7 @@ int main(void)
             if (KSP_OpenKey(hProv, &hOld, L"phase9-kek", 0, 0) == ERROR_SUCCESS)
                 KSP_DeleteKey(hProv, hOld, 0);
         }
-        ss = KSP_CreatePersistedKey(hProv, &hKek, ALG_AES, L"phase9-kek", 0, 0);
+        ss = CreateAndFinalize(hProv, &hKek, ALG_AES, L"phase9-kek", 0, 0);
         ASSERT_OK("KEK generated", ss);
 
         for (i = 0; i < sizeof(aCases) / sizeof(aCases[0]); i++) {

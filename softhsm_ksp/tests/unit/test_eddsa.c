@@ -8,6 +8,7 @@
 #include "../../src/pkcs11/p11_context.h"
 #include "../../src/pkcs11/p11_utils.h"
 #include "../../src/ksp/ksp_key.h"
+#include "../unit/create_finalize.h"
 #include "../../src/ksp/ksp_crypto.h"
 #include "../../src/ksp/ksp_provider.h"
 #include "../../src/common/config.h"
@@ -134,7 +135,7 @@ int main(void)
     g_testCtx.pFunctionList = P11Mock_GetFunctionList();
 
     hKey = 0;
-    ss = KSP_CreatePersistedKey(hProv, &hKey, ALG_EDDSA_ED25519,
+    ss = CreateAndFinalize(hProv, &hKey, ALG_EDDSA_ED25519,
                                 L"EdKey25519", AT_SIGNATURE, 0);
     ASSERT_OK("Ed25519 key created", ss);
     ASSERT_NEQ("Key handle returned", hKey, (NCRYPT_KEY_HANDLE)0);
@@ -156,7 +157,7 @@ int main(void)
     g_testCtx.pFunctionList = P11Mock_GetFunctionList();
 
     hKey = 0;
-    ss = KSP_CreatePersistedKey(hProv, &hKey, ALG_EDDSA_ED448,
+    ss = CreateAndFinalize(hProv, &hKey, ALG_EDDSA_ED448,
                                 L"EdKey448", AT_SIGNATURE, 0);
     ASSERT_OK("Ed448 key created", ss);
     {
@@ -190,7 +191,7 @@ int main(void)
     P11Mock_GetConfig()->rv_GenerateKeyPair = CKR_MECHANISM_INVALID;
 
     hKey = 0;
-    ss = KSP_CreatePersistedKey(hProv, &hKey, ALG_EDDSA_ED25519,
+    ss = CreateAndFinalize(hProv, &hKey, ALG_EDDSA_ED25519,
                                 L"EdFail", AT_SIGNATURE, 0);
     ASSERT_EQ("Generation failure → NTE_BAD_ALGID", ss,
               (SECURITY_STATUS)NTE_BAD_ALGID);
@@ -203,7 +204,7 @@ int main(void)
     P11Mock_GetConfig()->cbSignature = ED25519_SIG_SIZE;
 
     hKey = 0;
-    ss = KSP_CreatePersistedKey(hProv, &hKey, ALG_EDDSA_ED25519,
+    ss = CreateAndFinalize(hProv, &hKey, ALG_EDDSA_ED25519,
                                 L"EdSign", AT_SIGNATURE, 0);
     ASSERT_OK("Signing key created", ss);
 
@@ -239,7 +240,7 @@ int main(void)
     P11Mock_GetConfig()->cbSignature = ED448_SIG_SIZE;
 
     hKey = 0;
-    ss = KSP_CreatePersistedKey(hProv, &hKey, ALG_EDDSA_ED448,
+    ss = CreateAndFinalize(hProv, &hKey, ALG_EDDSA_ED448,
                                 L"Ed448Sign", AT_SIGNATURE, 0);
     ASSERT_OK("Ed448 signing key created", ss);
     {

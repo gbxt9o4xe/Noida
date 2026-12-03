@@ -58,7 +58,7 @@ noida/
 │   │       ├── ksp_crypto.h / .c   SignHash / Decrypt / ExportKey / ImportKey
 │   │       └── ksp_properties.h / .c GetKeyProperty / SetKeyProperty / GetProviderProperty
 │   ├── tests/
-│   │   ├── unit/                   Layer 1 — 27 test suites, 2108 assertions, Linux/GCC, no SoftHSM2
+│   │   ├── unit/                   Layer 1 — 27 test suites, 2117 assertions, Linux/GCC, no SoftHSM2
 │   │   │   ├── Makefile
 │   │   │   ├── test_p11rv_mapping.c
 │   │   │   ├── test_logging.c
@@ -85,6 +85,8 @@ noida/
 │   │   │   │                        refuse. Completeness enforced by
 │   │   │   │                        pointer against the table, so a new
 │   │   │   │                        slot with no probe fails
+│   │   │   ├── create_finalize.h   Create + FinalizeKey as one step, for
+│   │   │   │                        suites that need a key that exists
 │   │   │   ├── p11_prov_stub.c     PKCS#11-layer stubs for suites that link
 │   │   │   │                        ksp_provider.c without the real context
 │   │   │   │                        or session layers
@@ -206,6 +208,23 @@ test written first and seen to fail.
   provider's own verify, one line below it, still passes. The unit suite
   compares the provider against a copy of the same prefix table, so it
   proves the bytes are used, not that they are right.
+
+- **`NCryptCreatePersistedKey` generated the key on the spot** unless the
+  caller passed `NCRYPT_PERSIST_ONLY_FLAG` — a flag CNG does not define for
+  that call and certsrv never sets. Everything after it was refused as
+  already finalized: **a CA asking for RSA-4096 got 2048**, an export policy
+  could never be applied, and a generic `ECDSA` key failed with its curve
+  unset. Every suite passed the flag, the ADCS suite included, so the
+  CA-shaped test was not CA-shaped at the one call that mattered. Creation
+  now generates nothing; `KSP_FinalizeKey` generates, and still destroys an
+  overwritten key only after the new one exists. The ADCS suite uses
+  certsrv's flags, and with the old code it fails at "Set 4096 bits" and
+  signs at 256 bytes instead of 512. ~40 test call sites that meant "a key
+  that exists" now go through `tests/unit/create_finalize.h`, which is the
+  create-then-finalize sequence every real caller performs. Also corrected:
+  session 20 recorded `test_function_table` as 72 and `test_ksp_key_ops`
+  as 219 where the suites printed 73 and 218 — off by one in opposite
+  directions, so the Total was right and the sum check could not see it.
 
 ### Session 20 — four defects from a read-through, on branch `claude/ksp-analysis-fixes`
 
@@ -1566,7 +1585,7 @@ cmake --build . --config Release
 
 ```bash
 cd softhsm_ksp/tests/unit
-make run           # 27 suites, 2108 assertions
+make run           # 27 suites, 2117 assertions
 make coverage      # → coverage_html/index.html (86.4 % lines, 100 % functions)
 make syntax-check  # parses the Windows-only integration test
 ```

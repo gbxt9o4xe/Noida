@@ -44,6 +44,7 @@
 #include "../../src/pkcs11/p11_caps.h"
 #include "../../src/pkcs11/p11_session.h"
 #include "../../src/ksp/ksp_key.h"
+#include "../unit/create_finalize.h"
 #include "../../src/ksp/ksp_provider.h"
 #include "../../src/ksp/ksp_properties.h"
 #include "../../src/common/config.h"
@@ -98,7 +99,7 @@ static SECURITY_STATUS MakeScopedKey(NCRYPT_PROV_HANDLE hProv,
     DWORD             dwF   = bMachine ? NCRYPT_MACHINE_KEY_FLAG : 0;
     SECURITY_STATUS   ss;
 
-    ss = KSP_CreatePersistedKey(hProv, &hKey, BCRYPT_RSA_ALGORITHM, pszName,
+    ss = CreateAndFinalize(hProv, &hKey, BCRYPT_RSA_ALGORITHM, pszName,
                                 AT_SIGNATURE, dwF);
     if (ss != ERROR_SUCCESS)
         return ss;
@@ -141,7 +142,7 @@ static SECURITY_STATUS MakeKey(NCRYPT_PROV_HANDLE hProv, LPCWSTR pszName)
     NCRYPT_KEY_HANDLE hKey = 0;
     SECURITY_STATUS   ss;
 
-    ss = KSP_CreatePersistedKey(hProv, &hKey, BCRYPT_RSA_ALGORITHM, pszName,
+    ss = CreateAndFinalize(hProv, &hKey, BCRYPT_RSA_ALGORITHM, pszName,
                                 AT_SIGNATURE, 0);
     if (ss != ERROR_SUCCESS)
         return ss;

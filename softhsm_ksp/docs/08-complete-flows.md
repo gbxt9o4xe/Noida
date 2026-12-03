@@ -281,9 +281,9 @@ sequenceDiagram
     participant KSP as softhsm_ksp.dll
     participant HSM as SoftHSM2
 
-    note over App: 1 — Create an AES-256 key (deferred, so Length can be set)
+    note over App: 1 — Create an AES-256 key (generated at finalize, so Length can be set)
 
-    App->>KSP: NCryptCreatePersistedKey("AES", "DataKey",<br/>0, NCRYPT_PERSIST_ONLY_FLAG)
+    App->>KSP: NCryptCreatePersistedKey("AES", "DataKey",<br/>0, 0)
     App->>KSP: NCryptSetProperty(hKey, "Length", 256)
     App->>KSP: NCryptFinalizeKey(hKey)
     KSP->>HSM: C_GenerateKey(CKM_AES_KEY_GEN,<br/>CKA_VALUE_LEN=32, CKA_ENCRYPT=TRUE,<br/>CKA_SENSITIVE=TRUE, CKA_EXTRACTABLE=FALSE)

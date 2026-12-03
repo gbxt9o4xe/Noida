@@ -19,7 +19,6 @@ typedef struct _KSP_KEY {
     CK_OBJECT_HANDLE hPubKey;                   /* PKCS#11 public key handle */
     CK_SLOT_ID       slotId;                    /* PKCS#11 slot */
     BOOL             bFinalized;                /* FinalizeKey called? */
-    BOOL             bPersistOnly;              /* Deferred generation? */
     DWORD            dwKeyClass;                /* KSP_KEY_CLASS_ASYMMETRIC / _SYMMETRIC */
     CK_OBJECT_HANDLE hSecretKey;                /* Symmetric key object (AES/HMAC) */
     BOOL             bSessionObject;            /* TRUE = session object, destroy on FreeKey */

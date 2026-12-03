@@ -190,7 +190,8 @@ test_ksp_key_props: test_ksp_key_props.c ksp_key_stub.c \
 
 # ── test_ksp_key_ops : OpenKey, CreatePersistedKey, FinalizeKey, … ────────
 test_ksp_key_ops: test_ksp_key_ops.c \
-    $(KEY_SRC) $(PROV_SRC) $(CAPS_SRC) $(MEM_SRC) $(MOCK_SRC) $(PIN_STUB)
+    $(KEY_SRC) $(PROV_SRC) $(PROP_SRC) $(CAPS_SRC) $(MEM_SRC) \
+    $(MOCK_SRC) $(PIN_STUB)
 	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^)
 
 # ── test_ksp_crypto : SignHash, Decrypt, ExportKey, ImportKey ─────────────
