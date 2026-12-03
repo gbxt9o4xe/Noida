@@ -4,7 +4,7 @@
 
 | CNG call | Flag / Info | PKCS#11 mechanism | Parameters |
 |----------|------------|-------------------|------------|
-| `SignHash("RSA")` | `NCRYPT_PAD_PKCS1_FLAG` | `CKM_RSA_PKCS` | none |
+| `SignHash("RSA")` | `NCRYPT_PAD_PKCS1_FLAG` + `BCRYPT_PKCS1_PADDING_INFO` | `CKM_RSA_PKCS` over the DigestInfo the KSP builds | none |
 | `SignHash("RSA")` | `NCRYPT_PAD_PSS_FLAG` + `BCRYPT_PSS_PADDING_INFO` | `CKM_RSA_PKCS_PSS` | `CK_RSA_PKCS_PSS_PARAMS` |
 | `SignHash("ECDSA_P256/384/521")` | — | `CKM_ECDSA` | none |
 | `SignHash("EDDSA_ED25519/ED448")` | — | `CKM_EDDSA` | none |
@@ -21,6 +21,28 @@ the key rather than from call flags.
 ---
 
 ## SignHash — RSA PKCS#1 v1.5
+
+### The DigestInfo is the provider's job
+
+EMSA-PKCS1-v1_5 (RFC 8017 §9.2) signs `DER(DigestInfo{hash OID, hash})`,
+not the bare hash. `CKM_RSA_PKCS` applies only the block-type-1 padding,
+so the KSP wraps the hash itself, choosing the OID from
+`BCRYPT_PKCS1_PADDING_INFO.pszAlgId`: SHA-1, SHA-224, SHA-256, SHA-384 and
+SHA-512. `KSP_VerifySignature` does the same before `C_Verify`.
+
+- A NULL `pPaddingInfo` or NULL `pszAlgId` signs the hash **as given**,
+  with no OID — CNG's documented meaning, and what the TLS 1.0/1.1
+  MD5‖SHA-1 client signature relies on.
+- A hash whose length does not match the named algorithm is
+  `NTE_INVALID_PARAMETER`; an algorithm with no DigestInfo here (MD5
+  included, deliberately) is `NTE_NOT_SUPPORTED`. Both are refused before
+  any token call and on the size query too.
+
+**Until session 21 the provider sent the bare hash.** The signatures were
+valid RSA operations that no X.509, TLS or AD CS verifier accepts, and the
+provider's own verify omitted the DigestInfo the same way, so every round
+trip passed. The live ADCS suite now has the token verify with
+`CKM_SHA*_RSA_PKCS`, which builds its own DigestInfo, for all five hashes.
 
 ### CNG double-call pattern
 
@@ -60,7 +82,7 @@ sequenceDiagram
 
     note over App: Step 2: actual signing
 
-    App->>NCrypt: NCryptSignHash(hKey, NULL, pbHash, 32,<br/>pbSig, 256, &cbResult, NCRYPT_PAD_PKCS1_FLAG)
+    App->>NCrypt: NCryptSignHash(hKey, &pad{SHA256}, pbHash, 32,<br/>pbSig, 256, &cbResult, NCRYPT_PAD_PKCS1_FLAG)
     NCrypt->>KSP: KSP_SignHash(..., pbSignature=pbSig, cbSignature=256)
 
     KSP->>Session: P11_AcquireSession(&hSession)
@@ -68,8 +90,9 @@ sequenceDiagram
     KSP->>HSM: C_SignInit(hSession, CKM_RSA_PKCS, hPrivKey)
     HSM-->>KSP: CKR_OK
 
-    KSP->>HSM: C_Sign(hSession, pbHash, 32, pbRawSig, &cbRawSig)
-    note over HSM: RSA PKCS#1 v1.5 signature<br/>Result = RSASP1(privKey, EM)<br/>EM = 0x00 0x01 0xFF...FF 0x00 DigestInfo || hash
+    KSP->>KSP: KspPkcs1Input(pszAlgId="SHA256")<br/>→ DigestInfo = 19-byte prefix || hash (51 bytes)
+    KSP->>HSM: C_Sign(hSession, DigestInfo, 51, pbRawSig, &cbRawSig)
+    note over HSM: CKM_RSA_PKCS pads what it is given and nothing more<br/>EM = 0x00 0x01 0xFF...FF 0x00 || DigestInfo
     HSM-->>KSP: CKR_OK, signature 256 bytes
 
     KSP->>Session: P11_ReleaseSession(hSession)

@@ -205,6 +205,11 @@ typedef struct _P11_MOCK_CONFIG {
     /* Non-zero when the last C_VerifyInit carried CK_EDDSA_PARAMS. Ed448
      * requires them and Ed25519 must not have them. */
     int               lastVerifyEddsaParams;
+    /* Bytes handed to the last C_Verify — what the provider actually asked
+     * the token to check, so a test can see whether a DigestInfo was
+     * wrapped around the hash. */
+    unsigned char     lastVerifyData[512];
+    CK_ULONG          cbLastVerifyData;
     /* CKA_WRAP from the last C_GenerateKey template, or 0xFF if the
      * template did not carry it. */
     CK_BBOOL          lastGenWrap;

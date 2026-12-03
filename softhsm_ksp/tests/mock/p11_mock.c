@@ -627,8 +627,12 @@ static CK_RV mock_VerifyInit(CK_SESSION_HANDLE h, CK_MECHANISM_PTR m,
 }
 static CK_RV mock_Verify(CK_SESSION_HANDLE h, CK_BYTE_PTR d, CK_ULONG dl,
     CK_BYTE_PTR s, CK_ULONG sl) {
-    (void)h; (void)d; (void)dl; (void)s; (void)sl;
+    (void)h; (void)s; (void)sl;
     g_calls.nVerify++;
+    if (d && dl && dl <= sizeof(g_cfg.lastVerifyData)) {
+        memcpy(g_cfg.lastVerifyData, d, dl);
+        g_cfg.cbLastVerifyData = dl;
+    }
     return g_cfg.rv_Verify;
 }
 static CK_RV mock_VerifyUpdate(CK_SESSION_HANDLE h, CK_BYTE_PTR p, CK_ULONG pl) {

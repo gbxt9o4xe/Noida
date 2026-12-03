@@ -12,6 +12,109 @@
 #include <string.h>
 #include <wchar.h>
 
+/* ── RSA PKCS#1 v1.5: the DigestInfo ─────────────────────────────────────
+ *
+ * EMSA-PKCS1-v1_5 (RFC 8017 section 9.2) signs DER(DigestInfo{OID, hash}),
+ * not the bare hash. CKM_RSA_PKCS applies only the block-type-1 padding, so
+ * the provider must build the DigestInfo; CNG names the hash in
+ * BCRYPT_PKCS1_PADDING_INFO.pszAlgId for exactly this purpose.
+ *
+ * It used to pass the bare hash. The signatures were well-formed RSA
+ * operations that no X.509, TLS or AD CS verifier accepts, and the
+ * provider's own verify made the same omission, so every round trip in
+ * every suite passed. The live ADCS suite now has the TOKEN verify with
+ * CKM_SHA256_RSA_PKCS, which builds its own DigestInfo, so the check no
+ * longer rests on this table agreeing with itself.
+ *
+ * The prefixes are RFC 8017 section 9.2, note 1: SEQUENCE { SEQUENCE {
+ * OID, NULL }, OCTET STRING } with the hash length as the last byte.
+ * MD5 is deliberately absent and refused rather than signed bare. */
+typedef struct {
+    LPCWSTR    pszAlgId;
+    DWORD      cbHash;
+    BYTE       abPrefix[19];
+    DWORD      cbPrefix;
+} KSP_DIGESTINFO_PREFIX;
+
+static const KSP_DIGESTINFO_PREFIX g_DigestInfoPrefixes[] = {
+    { BCRYPT_SHA1_ALGORITHM, 20,
+      { 0x30,0x21,0x30,0x09,0x06,0x05,0x2b,0x0e,0x03,0x02,0x1a,0x05,0x00,
+        0x04,0x14 }, 15 },
+    { KSP_SHA224_ALGORITHM, 28,
+      { 0x30,0x2d,0x30,0x0d,0x06,0x09,0x60,0x86,0x48,0x01,0x65,0x03,0x04,
+        0x02,0x04,0x05,0x00,0x04,0x1c }, 19 },
+    { BCRYPT_SHA256_ALGORITHM, 32,
+      { 0x30,0x31,0x30,0x0d,0x06,0x09,0x60,0x86,0x48,0x01,0x65,0x03,0x04,
+        0x02,0x01,0x05,0x00,0x04,0x20 }, 19 },
+    { BCRYPT_SHA384_ALGORITHM, 48,
+      { 0x30,0x41,0x30,0x0d,0x06,0x09,0x60,0x86,0x48,0x01,0x65,0x03,0x04,
+        0x02,0x02,0x05,0x00,0x04,0x30 }, 19 },
+    { BCRYPT_SHA512_ALGORITHM, 64,
+      { 0x30,0x51,0x30,0x0d,0x06,0x09,0x60,0x86,0x48,0x01,0x65,0x03,0x04,
+        0x02,0x03,0x05,0x00,0x04,0x40 }, 19 },
+};
+
+/* Largest DigestInfo: the 19-byte prefix plus a SHA-512 hash. */
+#define KSP_DIGESTINFO_MAX  (19 + 64)
+
+/* Decide what CKM_RSA_PKCS is handed for a PKCS#1 v1.5 signature or
+ * verification. On success *ppbData / *pcbData point either at the
+ * caller's hash (no algorithm named, or not a PKCS#1 operation) or at the
+ * DigestInfo built in abBuf.
+ *
+ * A NULL pPaddingInfo or a NULL pszAlgId means "no OID": CNG then signs
+ * the hash exactly as given. That is documented behaviour and the TLS
+ * 1.0/1.1 MD5||SHA-1 client signature depends on it.
+ *
+ * Validation happens here, before any token call and before the size
+ * query is answered, so a bad request fails at CNG's first call. */
+static SECURITY_STATUS KspPkcs1Input(
+    CK_MECHANISM_TYPE mech,
+    DWORD             dwFlags,
+    const VOID       *pPaddingInfo,
+    PBYTE             pbHash,
+    DWORD             cbHash,
+    BYTE              abBuf[KSP_DIGESTINFO_MAX],
+    PBYTE            *ppbData,
+    DWORD            *pcbData)
+{
+    const BCRYPT_PKCS1_PADDING_INFO *pPad;
+    size_t i;
+
+    *ppbData = pbHash;
+    *pcbData = cbHash;
+
+    if (mech != CKM_RSA_PKCS || !(dwFlags & NCRYPT_PAD_PKCS1_FLAG) ||
+        !pPaddingInfo)
+        return ERROR_SUCCESS;
+
+    pPad = (const BCRYPT_PKCS1_PADDING_INFO *)pPaddingInfo;
+    if (!pPad->pszAlgId)
+        return ERROR_SUCCESS;
+
+    for (i = 0; i < sizeof(g_DigestInfoPrefixes) /
+                    sizeof(g_DigestInfoPrefixes[0]); i++) {
+        const KSP_DIGESTINFO_PREFIX *p = &g_DigestInfoPrefixes[i];
+
+        if (_wcsicmp(pPad->pszAlgId, p->pszAlgId) != 0)
+            continue;
+
+        /* The DER length bytes are fixed per algorithm, so a hash of any
+         * other length would produce a DigestInfo that lies about its own
+         * contents. */
+        if (cbHash != p->cbHash)
+            return NTE_INVALID_PARAMETER;
+
+        memcpy(abBuf, p->abPrefix, p->cbPrefix);
+        memcpy(abBuf + p->cbPrefix, pbHash, cbHash);
+        *ppbData = abBuf;
+        *pcbData = p->cbPrefix + cbHash;
+        return ERROR_SUCCESS;
+    }
+
+    return NTE_NOT_SUPPORTED;
+}
+
 /* Fill PSS parameters from BCRYPT_PSS_PADDING_INFO */
 static void FillPssParams(
     BCRYPT_PSS_PADDING_INFO *pPssInfo,
@@ -318,6 +421,9 @@ SECURITY_STATUS WINAPI KSP_VerifySignature(
     CK_OBJECT_HANDLE       hVerifyKey;
     CK_RV                  rv;
     SECURITY_STATUS        ss;
+    BYTE                   abDigestInfo[KSP_DIGESTINFO_MAX];
+    PBYTE                  pbToVerify = NULL;
+    DWORD                  cbToVerify = 0;
 
     LOG_ENTER("KSP_VerifySignature");
 
@@ -364,6 +470,14 @@ SECURITY_STATUS WINAPI KSP_VerifySignature(
         mech.ulParameterLen = sizeof(eddsaParams);
     }
 
+    ss = KspPkcs1Input(mech.mechanism, dwFlags, pPaddingInfo,
+                       pbHashValue, cbHashValue, abDigestInfo,
+                       &pbToVerify, &cbToVerify);
+    if (ss != ERROR_SUCCESS) {
+        LOG_LEAVE("KSP_VerifySignature", ss);
+        return ss;
+    }
+
     ss = P11_AcquireSession(P11_SCOPE_OF(pKey), &hSession);
     if (ss != ERROR_SUCCESS) {
         LOG_LEAVE("KSP_VerifySignature", ss);
@@ -383,7 +497,7 @@ SECURITY_STATUS WINAPI KSP_VerifySignature(
      * poison the pool does not arise here. */
     rv = pCtx->pFunctionList->C_Verify(
         hSession,
-        pbHashValue, (CK_ULONG)cbHashValue,
+        pbToVerify, (CK_ULONG)cbToVerify,
         pbSignature, (CK_ULONG)cbSignature);
 
     P11_ReleaseSession(hSession);
@@ -524,6 +638,9 @@ SECURITY_STATUS WINAPI KSP_SignHash(
     CK_ULONG              cbRawSig  = 0;
     BOOL                  bEcdsa;
     CK_OBJECT_HANDLE      hSigningKey;
+    BYTE                  abDigestInfo[KSP_DIGESTINFO_MAX];
+    PBYTE                 pbToSign = NULL;
+    DWORD                 cbToSign = 0;
 
     LOG_ENTER("KSP_SignHash");
 
@@ -593,6 +710,14 @@ SECURITY_STATUS WINAPI KSP_SignHash(
 
     bEcdsa = (mech.mechanism == CKM_ECDSA);
 
+    ss = KspPkcs1Input(mech.mechanism, dwFlags, pPaddingInfo,
+                       pbHashValue, cbHashValue, abDigestInfo,
+                       &pbToSign, &cbToSign);
+    if (ss != ERROR_SUCCESS) {
+        LOG_LEAVE("KSP_SignHash", ss);
+        return ss;
+    }
+
     /* A size query never starts a token operation — see KspSignatureLength. */
     if (pbSignature == NULL) {
         DWORD cbNeeded = 0;
@@ -630,7 +755,7 @@ SECURITY_STATUS WINAPI KSP_SignHash(
     /* First call: obtain the size */
     rv = pCtx->pFunctionList->C_Sign(
         hSession,
-        pbHashValue, (CK_ULONG)cbHashValue,
+        pbToSign, (CK_ULONG)cbToSign,
         NULL, &cbRawSig);
 
     if (rv != CKR_OK) {
@@ -650,7 +775,7 @@ SECURITY_STATUS WINAPI KSP_SignHash(
     /* Second call: actual signature */
     rv = pCtx->pFunctionList->C_Sign(
         hSession,
-        pbHashValue, (CK_ULONG)cbHashValue,
+        pbToSign, (CK_ULONG)cbToSign,
         pbRawSig, &cbRawSig);
 
     P11_ReleaseSession(hSession);

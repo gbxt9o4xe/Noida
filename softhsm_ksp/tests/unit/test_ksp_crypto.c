@@ -144,6 +144,144 @@ int main(void)
 
     KSP_Free((void *)(ULONG_PTR)hRsa); hRsa = 0;
 
+    /* ── Suite 1b : RSA PKCS#1 v1.5 — the DigestInfo ─────────────────────
+     *
+     * CKM_RSA_PKCS pads whatever it is given and adds nothing else, so the
+     * provider has to wrap the hash in a DER DigestInfo itself, choosing
+     * the OID from BCRYPT_PKCS1_PADDING_INFO.pszAlgId. It did not: the bare
+     * hash went to the token, and the result was a signature no X.509,
+     * TLS or AD CS verifier accepts. The provider's own verify had the
+     * same omission, so every round trip passed.
+     *
+     * The prefixes below are RFC 8017 section 9.2, note 1. They are the
+     * same bytes the provider holds, so this suite proves the provider
+     * USES them, not that they are right. The live ADCS suite proves that,
+     * by having the token verify with CKM_SHA256_RSA_PKCS, which builds
+     * its own DigestInfo. */
+    TEST_SUITE("KSP_SignHash / VerifySignature — RSA PKCS#1 DigestInfo");
+    {
+        static const BYTE abPfx1[]   = { 0x30,0x21,0x30,0x09,0x06,0x05,0x2b,
+            0x0e,0x03,0x02,0x1a,0x05,0x00,0x04,0x14 };
+        static const BYTE abPfx224[] = { 0x30,0x2d,0x30,0x0d,0x06,0x09,0x60,
+            0x86,0x48,0x01,0x65,0x03,0x04,0x02,0x04,0x05,0x00,0x04,0x1c };
+        static const BYTE abPfx256[] = { 0x30,0x31,0x30,0x0d,0x06,0x09,0x60,
+            0x86,0x48,0x01,0x65,0x03,0x04,0x02,0x01,0x05,0x00,0x04,0x20 };
+        static const BYTE abPfx384[] = { 0x30,0x41,0x30,0x0d,0x06,0x09,0x60,
+            0x86,0x48,0x01,0x65,0x03,0x04,0x02,0x02,0x05,0x00,0x04,0x30 };
+        static const BYTE abPfx512[] = { 0x30,0x51,0x30,0x0d,0x06,0x09,0x60,
+            0x86,0x48,0x01,0x65,0x03,0x04,0x02,0x03,0x05,0x00,0x04,0x40 };
+        static const struct {
+            LPCWSTR     pszAlg;
+            const BYTE *pbPfx;
+            DWORD       cbPfx;
+            DWORD       cbHash;
+        } aCase[] = {
+            { L"SHA1",   abPfx1,   sizeof(abPfx1),   20 },
+            { L"SHA224", abPfx224, sizeof(abPfx224), 28 },
+            { L"SHA256", abPfx256, sizeof(abPfx256), 32 },
+            { L"SHA384", abPfx384, sizeof(abPfx384), 48 },
+            { L"SHA512", abPfx512, sizeof(abPfx512), 64 },
+        };
+        BCRYPT_PKCS1_PADDING_INFO pad;
+        NCRYPT_KEY_HANDLE hKey = make_test_key(ALG_RSA, 2048, AT_SIGNATURE, TRUE);
+        BYTE  abHash[64];
+        BYTE  abSig[256];
+        DWORD i;
+        char  szMsg[96];
+
+        for (i = 0; i < sizeof(abHash); i++)
+            abHash[i] = (BYTE)(0xC0 + i);
+
+        for (i = 0; i < sizeof(aCase) / sizeof(aCase[0]); i++) {
+            P11_MOCK_CONFIG *c;
+
+            P11Mock_Reset();
+            g_testCtx.pFunctionList = P11Mock_GetFunctionList();
+            c = P11Mock_GetConfig();
+            c->cbSignature = 256;
+            pad.pszAlgId = aCase[i].pszAlg;
+
+            snprintf(szMsg, sizeof szMsg, "%ls: SignHash OK", aCase[i].pszAlg);
+            ASSERT_OK(szMsg, KSP_SignHash(hProv, hKey, &pad, abHash,
+                aCase[i].cbHash, abSig, sizeof abSig, &cbResult,
+                NCRYPT_PAD_PKCS1_FLAG));
+            snprintf(szMsg, sizeof szMsg,
+                     "%ls: the token signs DigestInfo, not the bare hash",
+                     aCase[i].pszAlg);
+            ASSERT_EQ(szMsg, (DWORD)c->cbLastSignData,
+                      aCase[i].cbPfx + aCase[i].cbHash);
+            snprintf(szMsg, sizeof szMsg, "%ls: with the right OID prefix",
+                     aCase[i].pszAlg);
+            ASSERT(szMsg,
+                memcmp(c->lastSignData, aCase[i].pbPfx, aCase[i].cbPfx) == 0);
+            snprintf(szMsg, sizeof szMsg, "%ls: followed by the hash",
+                     aCase[i].pszAlg);
+            ASSERT(szMsg, memcmp(c->lastSignData + aCase[i].cbPfx,
+                                      abHash, aCase[i].cbHash) == 0);
+
+            snprintf(szMsg, sizeof szMsg, "%ls: VerifySignature OK",
+                     aCase[i].pszAlg);
+            ASSERT_OK(szMsg, KSP_VerifySignature(hProv, hKey, &pad, abHash,
+                aCase[i].cbHash, abSig, 256, NCRYPT_PAD_PKCS1_FLAG));
+            snprintf(szMsg, sizeof szMsg,
+                     "%ls: verify checks the same DigestInfo", aCase[i].pszAlg);
+            ASSERT(szMsg,
+                c->cbLastVerifyData == aCase[i].cbPfx + aCase[i].cbHash &&
+                memcmp(c->lastVerifyData, aCase[i].pbPfx, aCase[i].cbPfx) == 0 &&
+                memcmp(c->lastVerifyData + aCase[i].cbPfx, abHash,
+                       aCase[i].cbHash) == 0);
+        }
+
+        /* No algorithm named: CNG signs the hash as given, with no OID.
+         * That is the documented meaning of a NULL pszAlgId, and the TLS
+         * 1.0/1.1 client-auth MD5||SHA-1 construction depends on it. */
+        P11Mock_Reset();
+        g_testCtx.pFunctionList = P11Mock_GetFunctionList();
+        P11Mock_GetConfig()->cbSignature = 256;
+        pad.pszAlgId = NULL;
+        ASSERT_OK("NULL pszAlgId: signs", KSP_SignHash(hProv, hKey, &pad,
+            abHash, 36, abSig, sizeof abSig, &cbResult, NCRYPT_PAD_PKCS1_FLAG));
+        ASSERT_EQ("NULL pszAlgId: the hash goes through as given",
+            (DWORD)P11Mock_GetConfig()->cbLastSignData, 36U);
+        ASSERT_OK("NULL padding info: signs", KSP_SignHash(hProv, hKey, NULL,
+            abHash, 36, abSig, sizeof abSig, &cbResult, NCRYPT_PAD_PKCS1_FLAG));
+        ASSERT_EQ("NULL padding info: the hash goes through as given",
+            (DWORD)P11Mock_GetConfig()->cbLastSignData, 36U);
+
+        /* A hash whose length does not match its algorithm is refused
+         * before the token is touched — and on the size query too, so a
+         * caller learns at the first of CNG's two calls. */
+        P11Mock_Reset();
+        g_testCtx.pFunctionList = P11Mock_GetFunctionList();
+        P11Mock_GetConfig()->cbSignature = 256;
+        pad.pszAlgId = L"SHA256";
+        ASSERT_EQ("SHA256 with a 20-byte hash is refused",
+            KSP_SignHash(hProv, hKey, &pad, abHash, 20, abSig, sizeof abSig,
+                         &cbResult, NCRYPT_PAD_PKCS1_FLAG),
+            (SECURITY_STATUS)NTE_INVALID_PARAMETER);
+        ASSERT_EQ("on the size query as well",
+            KSP_SignHash(hProv, hKey, &pad, abHash, 20, NULL, 0,
+                         &cbResult, NCRYPT_PAD_PKCS1_FLAG),
+            (SECURITY_STATUS)NTE_INVALID_PARAMETER);
+        ASSERT_EQ("and verify refuses it too",
+            KSP_VerifySignature(hProv, hKey, &pad, abHash, 20, abSig, 256,
+                                NCRYPT_PAD_PKCS1_FLAG),
+            (SECURITY_STATUS)NTE_INVALID_PARAMETER);
+        ASSERT_EQ("no token operation was started",
+            P11Mock_GetCalls()->nSignInit + P11Mock_GetCalls()->nVerifyInit, 0);
+
+        /* An algorithm with no DigestInfo here is refused rather than
+         * signed bare: a bare signature would look like success and fail
+         * at every verifier. MD5 is deliberately not offered. */
+        pad.pszAlgId = L"MD5";
+        ASSERT_EQ("MD5 is refused",
+            KSP_SignHash(hProv, hKey, &pad, abHash, 16, abSig, sizeof abSig,
+                         &cbResult, NCRYPT_PAD_PKCS1_FLAG),
+            (SECURITY_STATUS)NTE_NOT_SUPPORTED);
+
+        KSP_Free((void *)(ULONG_PTR)hKey);
+    }
+
     /* ── Suite 2 : KSP_SignHash — RSA PSS ────────────────────────────────── */
     TEST_SUITE("KSP_SignHash — RSA PSS");
 

@@ -58,7 +58,7 @@ noida/
 │   │       ├── ksp_crypto.h / .c   SignHash / Decrypt / ExportKey / ImportKey
 │   │       └── ksp_properties.h / .c GetKeyProperty / SetKeyProperty / GetProviderProperty
 │   ├── tests/
-│   │   ├── unit/                   Layer 1 — 27 test suites, 2069 assertions, Linux/GCC, no SoftHSM2
+│   │   ├── unit/                   Layer 1 — 27 test suites, 2108 assertions, Linux/GCC, no SoftHSM2
 │   │   │   ├── Makefile
 │   │   │   ├── test_p11rv_mapping.c
 │   │   │   ├── test_logging.c
@@ -102,7 +102,7 @@ noida/
 │   │   │   │                        28 for per-scope isolation (LIFE-08).
 │   │   │   │                        One token cannot tell a working
 │   │   │   │                        selection from an ignored one
-│   │   │   ├── test_adcs_lifecycle.c The CA-shaped sequence, 42 assertions
+│   │   │   ├── test_adcs_lifecycle.c The CA-shaped sequence, 49 assertions
 │   │   │   │                        run twice: wizard key-size query,
 │   │   │   │                        machine key, sign, certificate,
 │   │   │   │                        refused duplicate, renewal, delete
@@ -182,6 +182,30 @@ noida/
 ---
 
 ## Work Completed in Prior Sessions
+
+### Session 21 — four more from a second review, one commit each
+
+A second, independent review reported sixteen defects. All sixteen were
+confirmed against the code; three overlapped session 20. This session
+fixed the four that matter most to AD CS, one commit per fix, each with a
+test written first and seen to fail.
+
+- **RSA PKCS#1 v1.5 signatures carried no DigestInfo.** `CKM_RSA_PKCS`
+  pads what it is given and nothing more, and the provider gave it the bare
+  hash, never reading `BCRYPT_PKCS1_PADDING_INFO.pszAlgId`. Every signature
+  a CA made would have failed at every relying party. **The provider's own
+  verify had the same omission, so every round trip passed** — and
+  `docs/04-crypto-operations.md`'s sequence diagram said the token adds the
+  DigestInfo, which is the belief that let it ship. The KSP now builds it
+  for SHA-1/224/256/384/512 in sign and verify; NULL `pszAlgId` still signs
+  the hash as given, a length mismatch is `NTE_INVALID_PARAMETER`, and MD5
+  or anything unknown is `NTE_NOT_SUPPORTED` rather than signed bare. **The
+  check that matters is independent**: the ADCS suite has the token verify
+  with `CKM_SHA*_RSA_PKCS`, which builds its own DigestInfo, for all five
+  hashes. Fault-injected: without the fix that assertion fails while the
+  provider's own verify, one line below it, still passes. The unit suite
+  compares the provider against a copy of the same prefix table, so it
+  proves the bytes are used, not that they are right.
 
 ### Session 20 — four defects from a read-through, on branch `claude/ksp-analysis-fixes`
 
@@ -1542,7 +1566,7 @@ cmake --build . --config Release
 
 ```bash
 cd softhsm_ksp/tests/unit
-make run           # 27 suites, 2069 assertions
+make run           # 27 suites, 2108 assertions
 make coverage      # → coverage_html/index.html (86.4 % lines, 100 % functions)
 make syntax-check  # parses the Windows-only integration test
 ```

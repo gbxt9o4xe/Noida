@@ -98,6 +98,50 @@ static int CountObjectsNamed(LPCWSTR pszName, BOOL bMachine,
     return (rv == CKR_OK) ? (int)ulFound : -1;
 }
 
+/* A message digest computed by the token. */
+static CK_RV TokenDigest(CK_MECHANISM_TYPE mt, const BYTE *pbMsg,
+                         CK_ULONG cbMsg, BYTE *pbOut, CK_ULONG cbOut)
+{
+    P11_CONTEXT      *pCtx = P11_GetContext();
+    CK_SESSION_HANDLE hSession = CK_INVALID_HANDLE;
+    CK_MECHANISM      mech = { mt, NULL, 0 };
+    CK_RV             rv;
+
+    if (P11_AcquireSession(P11_SCOPE_MACHINE, &hSession) != ERROR_SUCCESS)
+        return CKR_GENERAL_ERROR;
+    rv = pCtx->pFunctionList->C_DigestInit(hSession, &mech);
+    if (rv == CKR_OK)
+        rv = pCtx->pFunctionList->C_Digest(hSession, (CK_BYTE_PTR)pbMsg,
+                                           cbMsg, pbOut, &cbOut);
+    P11_ReleaseSession(hSession);
+    return rv;
+}
+
+/* Have the TOKEN verify a signature over the MESSAGE with a hash-and-sign
+ * mechanism such as CKM_SHA256_RSA_PKCS. Those hash and build the DigestInfo
+ * itself, so it is a verifier that shares no code and no table with the
+ * provider. The provider's own NCryptVerifySignature cannot play this
+ * role: it once omitted the DigestInfo exactly as signing did, and every
+ * round trip passed. */
+static CK_RV TokenVerifyRsaPkcs(CK_MECHANISM_TYPE mt, CK_OBJECT_HANDLE hPub,
+                                const BYTE *pbMsg, CK_ULONG cbMsg,
+                                const BYTE *pbSig, CK_ULONG cbSig)
+{
+    P11_CONTEXT      *pCtx = P11_GetContext();
+    CK_SESSION_HANDLE hSession = CK_INVALID_HANDLE;
+    CK_MECHANISM      mech = { mt, NULL, 0 };
+    CK_RV             rv;
+
+    if (P11_AcquireSession(P11_SCOPE_MACHINE, &hSession) != ERROR_SUCCESS)
+        return CKR_GENERAL_ERROR;
+    rv = pCtx->pFunctionList->C_VerifyInit(hSession, &mech, hPub);
+    if (rv == CKR_OK)
+        rv = pCtx->pFunctionList->C_Verify(hSession, (CK_BYTE_PTR)pbMsg,
+                                           cbMsg, (CK_BYTE_PTR)pbSig, cbSig);
+    P11_ReleaseSession(hSession);
+    return rv;
+}
+
 /* Delete the CA key if it is there, so the suite starts from a known
  * state and can run twice. */
 static void CleanUp(NCRYPT_PROV_HANDLE hProv)
@@ -217,6 +261,7 @@ int main(int argc, char **argv)
     {
         NCRYPT_KEY_HANDLE hKey = 0;
         BCRYPT_PKCS1_PADDING_INFO pad;
+        static const BYTE abTbs[] = "tbsCertificate stand-in";
         BYTE   abHash[32];
         BYTE   abSig[1024];
         DWORD  cbSig = 0;
@@ -226,8 +271,11 @@ int main(int argc, char **argv)
             KSP_OpenKey(hProv, &hKey, CA_KEY_NAME, AT_SIGNATURE,
                         NCRYPT_MACHINE_KEY_FLAG));
 
-        for (i = 0; i < sizeof(abHash); i++)
-            abHash[i] = (BYTE)i;
+        (void)i;
+        ASSERT_EQ("the token hashes the to-be-signed data",
+                  TokenDigest(CKM_SHA256, abTbs, sizeof(abTbs) - 1,
+                              abHash, sizeof(abHash)),
+                  (CK_RV)CKR_OK);
         pad.pszAlgId = BCRYPT_SHA256_ALGORITHM;
 
         ASSERT_OK("Size query for the signature",
@@ -241,6 +289,61 @@ int main(int argc, char **argv)
                          NCRYPT_PAD_PKCS1_FLAG));
         ASSERT_EQ("and the signature is the full modulus width",
                   cbSig, 512U);
+
+        /* The assertion that matters. A CA signature is checked by every
+         * relying party with a standard verifier, never by this provider.
+         * Without the DigestInfo this is CKR_SIGNATURE_INVALID while the
+         * provider's own verify, below, still says yes. */
+        ASSERT_EQ("an independent verifier accepts it (CKM_SHA256_RSA_PKCS)",
+            TokenVerifyRsaPkcs(CKM_SHA256_RSA_PKCS,
+                               ((KSP_KEY *)(ULONG_PTR)hKey)->hPubKey,
+                               abTbs, sizeof(abTbs) - 1, abSig, cbSig),
+            (CK_RV)CKR_OK);
+        ASSERT_OK("and the provider's own verify agrees",
+            KSP_VerifySignature(hProv, hKey, &pad, abHash, sizeof(abHash),
+                                abSig, cbSig, NCRYPT_PAD_PKCS1_FLAG));
+
+        /* Every other hash the provider will name in a DigestInfo, checked
+         * the same way. Each prefix is a separate run of DER bytes, and a
+         * typo in one would pass every unit test, because the unit suite
+         * compares the provider against a copy of the same table. */
+        {
+            static const struct {
+                LPCWSTR           pszAlg;
+                CK_MECHANISM_TYPE digest;
+                CK_MECHANISM_TYPE sign;
+                CK_ULONG          cbHash;
+            } aHash[] = {
+                { L"SHA1",   CKM_SHA_1,  CKM_SHA1_RSA_PKCS,   20 },
+                { L"SHA224", CKM_SHA224, CKM_SHA224_RSA_PKCS, 28 },
+                { L"SHA384", CKM_SHA384, CKM_SHA384_RSA_PKCS, 48 },
+                { L"SHA512", CKM_SHA512, CKM_SHA512_RSA_PKCS, 64 },
+            };
+            BYTE  abH[64];
+            BYTE  abS[1024];
+            DWORD cbS = 0;
+            char  szMsg[96];
+            size_t k;
+
+            for (k = 0; k < sizeof(aHash) / sizeof(aHash[0]); k++) {
+                BCRYPT_PKCS1_PADDING_INFO p2;
+                BOOL bOk;
+
+                p2.pszAlgId = aHash[k].pszAlg;
+                bOk = TokenDigest(aHash[k].digest, abTbs, sizeof(abTbs) - 1,
+                                  abH, aHash[k].cbHash) == CKR_OK &&
+                      KSP_SignHash(hProv, hKey, &p2, abH, aHash[k].cbHash,
+                                   abS, sizeof(abS), &cbS,
+                                   NCRYPT_PAD_PKCS1_FLAG) == ERROR_SUCCESS &&
+                      TokenVerifyRsaPkcs(aHash[k].sign,
+                          ((KSP_KEY *)(ULONG_PTR)hKey)->hPubKey,
+                          abTbs, sizeof(abTbs) - 1, abS, cbS) == CKR_OK;
+                snprintf(szMsg, sizeof szMsg,
+                         "%ls: the token's own verifier accepts it",
+                         aHash[k].pszAlg);
+                ASSERT(szMsg, bOk);
+            }
+        }
 
         ASSERT_OK("Store the CA's own certificate beside the key",
             KSP_SetKeyProperty(hProv, hKey, NCRYPT_CERTIFICATE_PROPERTY,
