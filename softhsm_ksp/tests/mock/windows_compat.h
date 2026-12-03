@@ -150,20 +150,36 @@ typedef long SECURITY_STATUS;
 #  define _wcsicmp wcscasecmp
 #endif
 
+/* wcscpy_s / wcscat_s with the Windows failure behaviour.
+ *
+ * On Windows a destination too small for the source is not truncated: the
+ * CRT invokes the invalid-parameter handler, and the default handler
+ * terminates the process. These stand-ins used to truncate silently, so a
+ * 300-character key name passed every test here while it would have
+ * killed certsrv or lsass on Windows. They abort now, as Windows does, so
+ * the next unchecked copy fails a test instead of a host process. */
+static inline void ksp_mock_invalid_parameter(const char *fn)
+{
+    fprintf(stderr, "%s: destination too small — Windows would invoke the "
+                    "invalid-parameter handler and terminate\n", fn);
+    abort();
+}
+
 static inline int wcscpy_s(wchar_t *dst, size_t n, const wchar_t *src) {
-    if (!dst || n == 0) return 1;
-    wcsncpy(dst, src, n - 1);
-    dst[n - 1] = L'\0';
+    if (!dst || n == 0 || !src) ksp_mock_invalid_parameter("wcscpy_s");
+    if (wcslen(src) >= n) { dst[0] = L'\0'; ksp_mock_invalid_parameter("wcscpy_s"); }
+    wcscpy(dst, src);
     return 0;
 }
 
 static inline int wcscat_s(wchar_t *dst, size_t n, const wchar_t *src) {
     size_t used;
-    if (!dst || !src || n == 0) return 1;
-    used = wcslen(dst);
-    if (used >= n) return 1;
-    wcsncat(dst, src, n - used - 1);
-    dst[n - 1] = L'\0';
+    if (!dst || !src || n == 0) ksp_mock_invalid_parameter("wcscat_s");
+    used = wcsnlen(dst, n);
+    if (used >= n || wcslen(src) >= n - used) {
+        dst[0] = L'\0'; ksp_mock_invalid_parameter("wcscat_s");
+    }
+    wcscat(dst, src);
     return 0;
 }
 

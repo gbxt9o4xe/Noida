@@ -2044,6 +2044,48 @@ int main(void)
         if (hKek) KSP_DeleteKey(hProv, hKek, 0);
     }
 
+    /* ── Suite 25b : key names at the length limit ───────────────────────
+     *
+     * An unchecked name once reached wcscpy_s, which on Windows terminates
+     * the host. The provider now refuses a name whose scoped UTF-8 label
+     * would not fit 255 bytes; this checks that the longest name it DOES
+     * accept is one a real token stores and finds again, and that the
+     * refusal happens without touching the token. */
+    TEST_SUITE("Key names at the length limit");
+    {
+        static WCHAR wszName[300];
+        NCRYPT_KEY_HANDLE h = 0;
+        int i;
+
+        for (i = 0; i < 253; i++) wszName[i] = (WCHAR)(L'a' + i % 26);
+        wszName[253] = L'\0';
+        { NCRYPT_KEY_HANDLE hOld = 0;
+          if (KSP_OpenKey(hProv, &hOld, wszName, AT_SIGNATURE, 0)
+                  == ERROR_SUCCESS)
+              KSP_DeleteKey(hProv, hOld, 0); }
+
+        ASSERT_OK("a 253-character name is created on the token",
+            CreateAndFinalize(hProv, &h, ALG_ECDSA_P256, wszName,
+                              AT_SIGNATURE, 0));
+        if (h) { KSP_FreeKey(hProv, h); h = 0; }
+        ASSERT_OK("and opens again by that name",
+            KSP_OpenKey(hProv, &h, wszName, AT_SIGNATURE, 0));
+        if (h) {
+            ASSERT_OK("and deletes", KSP_DeleteKey(hProv, h, 0));
+            h = 0;
+        }
+
+        for (i = 253; i < 299; i++) wszName[i] = L'z';
+        wszName[299] = L'\0';
+        ASSERT_EQ("a 299-character name is refused, not a crash",
+            KSP_CreatePersistedKey(hProv, &h, ALG_ECDSA_P256, wszName,
+                                   AT_SIGNATURE, 0),
+            (SECURITY_STATUS)NTE_INVALID_PARAMETER);
+        ASSERT_EQ("and so is opening it",
+            KSP_OpenKey(hProv, &h, wszName, AT_SIGNATURE, 0),
+            (SECURITY_STATUS)NTE_INVALID_PARAMETER);
+    }
+
     /* ── Suite 26 : enumeration and cleanup ─────────────────────────────── */
     TEST_SUITE("EnumKeys and deletion");
 

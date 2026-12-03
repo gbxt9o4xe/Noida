@@ -25,6 +25,42 @@ static int WideToUtf8Label(LPCWSTR pwsz, char *pszBuf, int cbBuf)
     return WideCharToMultiByte(CP_UTF8, 0, pwsz, -1, pszBuf, cbBuf, NULL, NULL);
 }
 
+/* Will this name fit everywhere a key name goes?
+ *
+ * Two buffers bound it. The name is copied into szKeyName[MAX_KEY_LABEL_LEN]
+ * with wcscpy_s, and the CKA_LABEL is "m/" or "u/" plus the name in UTF-8,
+ * built in char[MAX_KEY_LABEL_LEN]. The second is the tighter one: 253
+ * ASCII characters fit (2 + 253 + NUL = 256), and a name of multi-byte
+ * characters reaches the limit sooner, so the check is on the ENCODED
+ * label rather than on a character count.
+ *
+ * Nothing checked this. On Windows wcscpy_s into a short buffer invokes
+ * the invalid-parameter handler, whose default terminates the process, so
+ * any caller passing a 257-character name to NCryptOpenKey or
+ * NCryptCreatePersistedKey killed the host — certsrv or lsass. Checked
+ * here, before any copy or token lookup, and refused as a bad parameter.
+ *
+ * wcsnlen bounds the scan, so an unterminated or enormous name is refused
+ * without being read to its end. */
+static BOOL KspKeyNameFits(LPCWSTR pszName)
+{
+    size_t cch;
+    int    cbUtf8;
+
+    cch = wcsnlen(pszName, MAX_KEY_LABEL_LEN);
+    if (cch > MAX_KEY_LABEL_LEN - KSP_SCOPE_PREFIX_LEN - 1)
+        return FALSE;
+
+    /* Bytes including the terminator; 0 means the text cannot be encoded
+     * (a lone surrogate on Windows), which no label can hold either. */
+    cbUtf8 = WideCharToMultiByte(CP_UTF8, 0, pszName, -1, NULL, 0,
+                                 NULL, NULL);
+    if (cbUtf8 <= 0)
+        return FALSE;
+
+    return KSP_SCOPE_PREFIX_LEN + cbUtf8 <= MAX_KEY_LABEL_LEN;
+}
+
 /* Wide-string form of the scoped label, for lookups by name.
  * Produces L"m/name" or L"u/name". */
 static void BuildScopedNameW(LPCWSTR pszName, BOOL bMachine,
@@ -809,7 +845,8 @@ SECURITY_STATUS WINAPI KSP_OpenKey(
 
     LOG_ENTER("KSP_OpenKey");
 
-    if (!KSP_IsValidProvider(hProvider) || !phKey || !pszKeyName) {
+    if (!KSP_IsValidProvider(hProvider) || !phKey || !pszKeyName ||
+        !KspKeyNameFits(pszKeyName)) {
         ss = NTE_INVALID_PARAMETER;
         LOG_LEAVE("KSP_OpenKey", ss);
         return ss;
@@ -1150,7 +1187,8 @@ SECURITY_STATUS WINAPI KSP_CreatePersistedKey(
 
     LOG_ENTER("KSP_CreatePersistedKey");
 
-    if (!KSP_IsValidProvider(hProvider) || !phKey || !pszAlgId) {
+    if (!KSP_IsValidProvider(hProvider) || !phKey || !pszAlgId ||
+        (pszKeyName && !KspKeyNameFits(pszKeyName))) {
         ss = NTE_INVALID_PARAMETER;
         LOG_LEAVE("KSP_CreatePersistedKey", ss);
         return ss;

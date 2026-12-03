@@ -1459,6 +1459,76 @@ int main(void)
         g_pszFindable = NULL;
     }
 
+    /* Key names that do not fit.
+     *
+     * A key's CKA_LABEL is "m/" or "u/" plus the name in UTF-8, in a
+     * MAX_KEY_LABEL_LEN buffer; the name itself is copied into a
+     * MAX_KEY_LABEL_LEN wide buffer with wcscpy_s. Nothing checked the
+     * length, and on Windows wcscpy_s into a short buffer terminates the
+     * process — so a 257-character name from any caller killed certsrv or
+     * lsass. The mock's wcscpy_s now aborts the same way; before that it
+     * truncated, which is why no test here ever saw it.
+     *
+     * The limit is on the encoded label, not on characters: 253 ASCII
+     * characters fit (2 + 253 + NUL = 256), 254 do not, and a name of
+     * two-byte characters reaches the limit at half the length. */
+    P11Mock_Reset();
+    g_testCtx.pFunctionList = P11Mock_GetFunctionList();
+    P11Mock_GetConfig()->nKeyObjects = 0;
+    {
+        static WCHAR wszName[400];
+        NCRYPT_KEY_HANDLE h = 0;
+        int i;
+
+        ResetFind();
+        for (i = 0; i < 300; i++) wszName[i] = L'A';
+        wszName[300] = L'\0';
+        ss = KSP_CreatePersistedKey(hProv, &h, ALG_RSA, wszName,
+                                    AT_SIGNATURE, 0);
+        ASSERT_EQ("a 300-character name is refused at create",
+            ss, (SECURITY_STATUS)NTE_INVALID_PARAMETER);
+        ASSERT_EQ("  and no handle is returned", h, (NCRYPT_KEY_HANDLE)0);
+        ss = KSP_OpenKey(hProv, &h, wszName, AT_SIGNATURE, 0);
+        ASSERT_EQ("and at open",
+            ss, (SECURITY_STATUS)NTE_INVALID_PARAMETER);
+        ss = KSP_OpenKey(hProv, &h, wszName, AT_SIGNATURE,
+                         NCRYPT_MACHINE_KEY_FLAG);
+        ASSERT_EQ("and at open in machine scope",
+            ss, (SECURITY_STATUS)NTE_INVALID_PARAMETER);
+        ASSERT_EQ("before any token lookup", g_nTried, 0);
+
+        wszName[256] = L'\0';
+        ASSERT_EQ("256 characters is refused",
+            KSP_CreatePersistedKey(hProv, &h, ALG_RSA, wszName,
+                                   AT_SIGNATURE, 0),
+            (SECURITY_STATUS)NTE_INVALID_PARAMETER);
+
+        wszName[254] = L'\0';
+        ASSERT_EQ("254 characters is refused: the label would be 256",
+            KSP_CreatePersistedKey(hProv, &h, ALG_RSA, wszName,
+                                   AT_SIGNATURE, 0),
+            (SECURITY_STATUS)NTE_INVALID_PARAMETER);
+
+        wszName[253] = L'\0';
+        h = 0;
+        ss = CreateAndFinalize(hProv, &h, ALG_RSA, wszName, AT_SIGNATURE, 0);
+        ASSERT_OK("253 characters fits exactly", ss);
+        ASSERT_EQ("  and the whole name is the label",
+            (DWORD)strlen(P11Mock_GetConfig()->lastLabel), 255U);
+        if (h) { KSP_FreeKey(hProv, h); h = 0; }
+
+        for (i = 0; i < 127; i++) wszName[i] = 0x00E9;   /* e-acute */
+        wszName[127] = L'\0';
+        ASSERT_EQ("127 two-byte characters is refused (254 bytes)",
+            KSP_CreatePersistedKey(hProv, &h, ALG_RSA, wszName,
+                                   AT_SIGNATURE, 0),
+            (SECURITY_STATUS)NTE_INVALID_PARAMETER);
+        wszName[126] = L'\0';
+        ss = CreateAndFinalize(hProv, &h, ALG_RSA, wszName, AT_SIGNATURE, 0);
+        ASSERT_OK("126 of them fit (252 bytes)", ss);
+        if (h) { KSP_FreeKey(hProv, h); h = 0; }
+    }
+
     /* An overwrite never destroys a legacy object either. New keys are
      * always written with a prefix, so a legacy key of the same name is a
      * different object in nobody's scope, and a create in one scope has no

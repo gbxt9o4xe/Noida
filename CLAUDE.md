@@ -58,7 +58,7 @@ noida/
 │   │       ├── ksp_crypto.h / .c   SignHash / Decrypt / ExportKey / ImportKey
 │   │       └── ksp_properties.h / .c GetKeyProperty / SetKeyProperty / GetProviderProperty
 │   ├── tests/
-│   │   ├── unit/                   Layer 1 — 27 test suites, 2128 assertions, Linux/GCC, no SoftHSM2
+│   │   ├── unit/                   Layer 1 — 27 test suites, 2139 assertions, Linux/GCC, no SoftHSM2
 │   │   │   ├── Makefile
 │   │   │   ├── test_p11rv_mapping.c
 │   │   │   ├── test_logging.c
@@ -99,7 +99,7 @@ noida/
 │   │   │   ├── p11_init_token.c     C_InitToken / C_InitPIN; [slot-index] for
 │   │   │   │                        standing up several tokens on one module
 │   │   │   ├── real_cert.c          a genuine openssl-generated certificate
-│   │   │   ├── test_real_backend.c  256 (base) assertions, run twice
+│   │   │   ├── test_real_backend.c  261 (base) assertions, run twice
 │   │   │   ├── test_two_tokens.c    TWO tokens: 53 for selection (IFACE-04),
 │   │   │   │                        28 for per-scope isolation (LIFE-08).
 │   │   │   │                        One token cannot tell a working
@@ -239,6 +239,25 @@ test written first and seen to fail.
   (`bLegacyLabel`), so its public half and certificate are found — and a
   new certificate written — under the same label form. A legacy key itself
   stays reachable from both scopes; it never had one.
+
+- **A key name of 254+ characters crashed the host.** Nothing checked the
+  length before `wcscpy_s` into `szKeyName[256]`, and on Windows that
+  terminates the process — any caller could kill certsrv or lsass with
+  one `NCryptOpenKey`. `KspKeyNameFits` now refuses, as
+  `NTE_INVALID_PARAMETER` and before any token lookup, a name whose
+  **scoped UTF-8 label** would not fit 255 bytes: 253 ASCII characters
+  fit, and two-byte characters hit the limit at 126. The label, not a
+  character count, is the bound — a fault injection with a count-only
+  check is caught by the accented-name case. **Why no test ever saw it:
+  the mock's `wcscpy_s` truncated.** It and `wcscat_s` now abort on a
+  short destination as Windows does, and no other call in either suite
+  overflowed. The live suite confirms Kryoptic stores and finds the
+  255-byte label.
+
+Unit **2069 → 2139 assertions**, 27 suites. Live: base 261 ×2, ADCS 52+4
+×2, two-token 53, per-scope 28, concurrency 31, qualify 18/18, TSan clean.
+Not run: the mingw cross-compile and the two header-dependent checks,
+which need packages this machine lacks.
 
 ### Session 20 — four defects from a read-through, on branch `claude/ksp-analysis-fixes`
 
@@ -1599,7 +1618,7 @@ cmake --build . --config Release
 
 ```bash
 cd softhsm_ksp/tests/unit
-make run           # 27 suites, 2128 assertions
+make run           # 27 suites, 2139 assertions
 make coverage      # → coverage_html/index.html (86.4 % lines, 100 % functions)
 make syntax-check  # parses the Windows-only integration test
 ```

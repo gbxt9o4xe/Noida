@@ -168,7 +168,7 @@ typedef struct _P11_MOCK_CONFIG {
      * Used to simulate a token that logged out under the provider. */
     /* CKA_LABEL of the last object created or generated, as a NUL
      * terminated UTF-8 string. Lets a test assert the scope prefix. */
-    char       lastLabel[128];
+    char       lastLabel[512];   /* holds a maximum-length key label */
 
     /* Digest chain: every byte passed to C_DigestUpdate is accumulated
      * here so a KDF test can assert exactly what was hashed and in what
