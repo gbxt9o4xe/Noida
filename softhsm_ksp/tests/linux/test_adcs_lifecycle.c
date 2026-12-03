@@ -358,6 +358,49 @@ int main(int argc, char **argv)
         KSP_FreeKey(hProv, hKey);
     }
 
+    /* ── 3b. A user-scope caller cannot reach the CA key ─────────────────
+     *
+     * The CA key's CKA_LABEL is "m/adcs-test-ca". A user-scope request for
+     * the NAME "m/adcs-test-ca" builds "u/m/adcs-test-ca", misses, and the
+     * legacy fallback used to look up the raw name — the CA key's own
+     * label. That opened the machine CA key from user scope, and with
+     * NCRYPT_OVERWRITE_KEY_FLAG destroyed it. */
+    TEST_SUITE("3b. The CA key is out of user scope's reach");
+    {
+        NCRYPT_KEY_HANDLE hKey = 0;
+        BCRYPT_PKCS1_PADDING_INFO pad;
+        BYTE   abHash[32] = {0};
+        BYTE   abSig[1024];
+        DWORD  cbSig = 0;
+
+        ASSERT_EQ("user scope cannot open it by its label",
+            KSP_OpenKey(hProv, &hKey, L"m/" CA_KEY_NAME, AT_SIGNATURE, 0),
+            (SECURITY_STATUS)NTE_BAD_KEYSET);
+        if (hKey) { KSP_FreeKey(hProv, hKey); hKey = 0; }
+
+        ASSERT_OK("a user key of that NAME can be created over it",
+            CreateAndFinalize(hProv, &hKey, BCRYPT_RSA_ALGORITHM,
+                              L"m/" CA_KEY_NAME, AT_SIGNATURE,
+                              NCRYPT_OVERWRITE_KEY_FLAG));
+        ASSERT_EQ("as a separate object labelled u/m/...",
+            CountObjectsNamed(L"m/" CA_KEY_NAME, FALSE, CKO_PRIVATE_KEY), 1);
+        if (hKey) { KSP_DeleteKey(hProv, hKey, 0); hKey = 0; }
+
+        ASSERT_EQ("the CA key is still the only machine key of its name",
+            CountObjectsNamed(CA_KEY_NAME, TRUE, CKO_PRIVATE_KEY), 1);
+        ASSERT_EQ("and its certificate is still there",
+            CountObjectsNamed(CA_KEY_NAME, TRUE, CKO_CERTIFICATE), 1);
+        ASSERT_OK("and it still opens",
+            KSP_OpenKey(hProv, &hKey, CA_KEY_NAME, AT_SIGNATURE,
+                        NCRYPT_MACHINE_KEY_FLAG));
+        pad.pszAlgId = BCRYPT_SHA256_ALGORITHM;
+        ASSERT_OK("and signs",
+            KSP_SignHash(hProv, hKey, &pad, abHash, sizeof(abHash),
+                         abSig, sizeof(abSig), &cbSig,
+                         NCRYPT_PAD_PKCS1_FLAG));
+        if (hKey) KSP_FreeKey(hProv, hKey);
+    }
+
     /* ── 4. Re-running CA setup with the same name must be refused ───────
      *
      * The refusal, and then the thing the refusal is FOR: the token must

@@ -1381,9 +1381,102 @@ int main(void)
 
         ss = KSP_OpenKey(hProv, &h, L"legacykey", AT_SIGNATURE, 0);
         ASSERT_OK("Legacy unprefixed key still opens", ss);
-        ASSERT("Scoped name was tried first", g_nTried >= 2);
-        ASSERT_WSTR("  first the scoped name", g_aTried[0], L"u/legacykey");
-        ASSERT_WSTR("  then the legacy name", g_aTried[1], L"legacykey");
+        /* Both scoped classes before either legacy one: a scoped secret
+         * key of this name must win over a legacy private key. */
+        ASSERT("Scoped names were tried first", g_nTried >= 3);
+        ASSERT_WSTR("  first the scoped private key", g_aTried[0],
+                    L"u/legacykey");
+        ASSERT_WSTR("  then the scoped secret key", g_aTried[1],
+                    L"u/legacykey");
+        ASSERT_WSTR("  then the legacy name", g_aTried[2], L"legacykey");
+        if (h) {
+            ASSERT("the key remembers it was found by its legacy label",
+                   ((KSP_KEY *)(ULONG_PTR)h)->bLegacyLabel);
+            KSP_FreeKey(hProv, h);
+        }
+        g_pszFindable = NULL;
+    }
+
+    /* The legacy fallback must never cross scopes.
+     *
+     * A machine key's real CKA_LABEL is "m/CAKey". A user-scope request
+     * for the name "m/CAKey" builds "u/m/CAKey", misses, and the legacy
+     * fallback then looked up the raw name — the machine key's own label —
+     * and opened the machine CA key. With NCRYPT_OVERWRITE_KEY_FLAG the
+     * same lookup marked the CA key's objects for destruction. A name that
+     * already carries a scope prefix is never a legacy name. */
+    P11Mock_Reset();
+    g_testCtx.pFunctionList = P11Mock_GetFunctionList();
+    g_findableClass = CKO_PRIVATE_KEY;
+    P11Mock_GetConfig()->nKeyObjects = 1;
+    {
+        NCRYPT_KEY_HANDLE h = 0;
+        int i;
+        BOOL bRaw = FALSE;
+
+        ResetFind();
+        g_pszFindable = L"m/CAKey";        /* the machine CA key exists */
+
+        ss = KSP_OpenKey(hProv, &h, L"m/CAKey", AT_SIGNATURE, 0);
+        ASSERT_EQ("user scope cannot open the machine key by its label",
+            ss, (SECURITY_STATUS)NTE_BAD_KEYSET);
+        for (i = 0; i < g_nTried; i++)
+            if (wcscmp(g_aTried[i], L"m/CAKey") == 0) bRaw = TRUE;
+        ASSERT("the raw label was never looked up", !bRaw);
+        if (h) KSP_FreeKey(hProv, h);
+
+        /* The same for u/ from machine scope. */
+        ResetFind();
+        g_pszFindable = L"u/alice";
+        h = 0;
+        ss = KSP_OpenKey(hProv, &h, L"u/alice", AT_SIGNATURE,
+                         NCRYPT_MACHINE_KEY_FLAG);
+        ASSERT_EQ("machine scope cannot open a user key by its label",
+            ss, (SECURITY_STATUS)NTE_BAD_KEYSET);
+        if (h) KSP_FreeKey(hProv, h);
+
+        /* And an overwrite cannot reach it. */
+        ResetFind();
+        g_pszFindable = L"m/CAKey";
+        h = 0;
+        /* Inspected between create and finalize: finalize clears what it
+         * destroys, so afterwards these fields would prove nothing. */
+        ss = KSP_CreatePersistedKey(hProv, &h, ALG_RSA, L"m/CAKey",
+                                    AT_SIGNATURE, NCRYPT_OVERWRITE_KEY_FLAG);
+        ASSERT_OK("a user key named m/CAKey can be created", ss);
+        if (h) {
+            KSP_KEY *k = (KSP_KEY *)(ULONG_PTR)h;
+            ASSERT("it did not find the machine key as 'existing'",
+                   !k->bOverwrite &&
+                   k->hOldPriv == CK_INVALID_HANDLE &&
+                   k->hOldPub  == CK_INVALID_HANDLE &&
+                   k->hOldCert == CK_INVALID_HANDLE);
+            ASSERT_OK("and it finalizes", KSP_FinalizeKey(hProv, h, 0));
+            KSP_FreeKey(hProv, h);
+        }
+        ASSERT_EQ("and nothing was destroyed",
+            P11Mock_GetCalls()->nDestroyObject, 0);
+        g_pszFindable = NULL;
+    }
+
+    /* An overwrite never destroys a legacy object either. New keys are
+     * always written with a prefix, so a legacy key of the same name is a
+     * different object in nobody's scope, and a create in one scope has no
+     * business destroying it. */
+    P11Mock_Reset();
+    g_testCtx.pFunctionList = P11Mock_GetFunctionList();
+    g_findableClass = CKO_PRIVATE_KEY;
+    P11Mock_GetConfig()->nKeyObjects = 1;
+    {
+        NCRYPT_KEY_HANDLE h = 0;
+
+        ResetFind();
+        g_pszFindable = L"oldkey";
+        ss = CreateAndFinalize(hProv, &h, ALG_RSA, L"oldkey", AT_SIGNATURE,
+                               NCRYPT_OVERWRITE_KEY_FLAG);
+        ASSERT_OK("create over a legacy name succeeds", ss);
+        ASSERT_EQ("without destroying the legacy key",
+            P11Mock_GetCalls()->nDestroyObject, 0);
         if (h) KSP_FreeKey(hProv, h);
         g_pszFindable = NULL;
     }

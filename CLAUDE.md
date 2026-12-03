@@ -58,7 +58,7 @@ noida/
 │   │       ├── ksp_crypto.h / .c   SignHash / Decrypt / ExportKey / ImportKey
 │   │       └── ksp_properties.h / .c GetKeyProperty / SetKeyProperty / GetProviderProperty
 │   ├── tests/
-│   │   ├── unit/                   Layer 1 — 27 test suites, 2117 assertions, Linux/GCC, no SoftHSM2
+│   │   ├── unit/                   Layer 1 — 27 test suites, 2128 assertions, Linux/GCC, no SoftHSM2
 │   │   │   ├── Makefile
 │   │   │   ├── test_p11rv_mapping.c
 │   │   │   ├── test_logging.c
@@ -104,7 +104,7 @@ noida/
 │   │   │   │                        28 for per-scope isolation (LIFE-08).
 │   │   │   │                        One token cannot tell a working
 │   │   │   │                        selection from an ignored one
-│   │   │   ├── test_adcs_lifecycle.c The CA-shaped sequence, 49 assertions
+│   │   │   ├── test_adcs_lifecycle.c The CA-shaped sequence, 56 assertions
 │   │   │   │                        run twice: wizard key-size query,
 │   │   │   │                        machine key, sign, certificate,
 │   │   │   │                        refused duplicate, renewal, delete
@@ -225,6 +225,20 @@ test written first and seen to fail.
   session 20 recorded `test_function_table` as 72 and `test_ksp_key_ops`
   as 219 where the suites printed 73 and 218 — off by one in opposite
   directions, so the Total was right and the sum check could not see it.
+
+- **The legacy-label fallback crossed scopes.** Every scoped lookup fell
+  back to the bare name, for keys made before scoping. A machine key's real
+  label is `m/CAKey`, so a user-scope request for the *name* `m/CAKey`
+  missed `u/m/CAKey` and found the machine key under its own label — and
+  with `NCRYPT_OVERWRITE_KEY_FLAG` destroyed it, certificate included.
+  **Demonstrated against Kryoptic** with the old code restored: the CA key
+  and its certificate were gone. Now only `KSP_OpenKey` falls back, never
+  for a name beginning `m/` or `u/`, and only after both scoped classes
+  missed; create, overwrite detection and every destroy use the scoped
+  label alone. A key opened by its legacy label records it
+  (`bLegacyLabel`), so its public half and certificate are found — and a
+  new certificate written — under the same label form. A legacy key itself
+  stays reachable from both scopes; it never had one.
 
 ### Session 20 — four defects from a read-through, on branch `claude/ksp-analysis-fixes`
 
@@ -1585,7 +1599,7 @@ cmake --build . --config Release
 
 ```bash
 cd softhsm_ksp/tests/unit
-make run           # 27 suites, 2117 assertions
+make run           # 27 suites, 2128 assertions
 make coverage      # → coverage_html/index.html (86.4 % lines, 100 % functions)
 make syntax-check  # parses the Windows-only integration test
 ```

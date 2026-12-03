@@ -442,9 +442,26 @@ the other.
 names round-trip — a name it returns is a name `NCryptOpenKey` accepts.
 
 **Keys created before scoping** carry an unprefixed label. `NCryptOpenKey`
-tries the scoped name first and falls back to the bare name, so they keep
-working; enumeration shows them in the **user** scope, which is where the
-unflagged open finds them, so the two agree.
+tries the scoped names first (private, then secret) and only then falls
+back to the bare name, so they keep working; enumeration shows them in the
+**user** scope, which is where the unflagged open finds them, so the two
+agree. A key opened that way remembers it, and its public half and
+certificate are looked up by the same bare label.
+
+The fallback is confined, because it once crossed scopes. A machine key's
+real label is `m/CAKey`, so a user-scope request for the **name**
+`m/CAKey` missed `u/m/CAKey` and then found the machine key under its own
+label — and with `NCRYPT_OVERWRITE_KEY_FLAG`, destroyed it. Now:
+
+- a name beginning `m/` or `u/` is never looked up bare, since as a raw
+  label it is indistinguishable from a scoped key's;
+- only `NCryptOpenKey` falls back. Create, overwrite detection and every
+  destroy use the scoped label alone, so no create in either scope can
+  replace a legacy key or a key of the other scope.
+
+A legacy key has no scope and stays reachable from both, as it always was.
+That is a property of the object; re-creating it under a scoped name is the
+only remedy.
 
 ### Within one token this is namespacing, not isolation
 

@@ -23,6 +23,11 @@ typedef struct _KSP_KEY {
     CK_OBJECT_HANDLE hSecretKey;                /* Symmetric key object (AES/HMAC) */
     BOOL             bSessionObject;            /* TRUE = session object, destroy on FreeKey */
     BOOL             bMachineKey;               /* NCRYPT_MACHINE_KEY_FLAG was set */
+    /* Opened by its pre-scoping, unprefixed CKA_LABEL. Every later lookup
+     * for this key (its public half, its certificate) uses that same label
+     * form, and only KSP_OpenKey ever falls back to it — see
+     * FindKeyObjectsOnOpen in ksp_key.c. */
+    BOOL             bLegacyLabel;
     BOOL             bCurvePending;             /* generic ECDSA/ECDH awaiting BCRYPT_ECC_CURVE_NAME */
 
     /* NCRYPT_EXPORT_POLICY_PROPERTY, as set before FinalizeKey.

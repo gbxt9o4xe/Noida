@@ -36,28 +36,67 @@ static void BuildScopedNameW(LPCWSTR pszName, BOOL bMachine,
     wcscat_s(pszOut, cchOut, pszName);
 }
 
-/* Find a key object by name within a scope.
+/* Find a key object by its scoped label — "m/name" or "u/name" — only.
  *
- * Keys created before scoping existed carry an unprefixed label. Looking
- * only for the scoped name would orphan every one of them, so an
- * unprefixed lookup is tried as a fallback. New keys are always written
- * with a prefix, so this path only ever finds legacy objects. */
+ * This used to fall back to the unprefixed name, for keys created before
+ * scoping existed, on EVERY lookup. The fallback crossed scopes: a machine
+ * key's real label is "m/CAKey", so a user-scope request for the name
+ * "m/CAKey" missed "u/m/CAKey" and then found the machine CA key under its
+ * own label. Through NCRYPT_OVERWRITE_KEY_FLAG the same lookup marked the
+ * CA key's objects for destruction. The fallback now lives in KSP_OpenKey
+ * alone (see KspFindLegacy), and nothing that creates, overwrites or
+ * destroys ever uses it. */
 static CK_OBJECT_HANDLE FindScopedObject(CK_SESSION_HANDLE hSession,
                                          CK_OBJECT_CLASS   ulClass,
                                          LPCWSTR           pszName,
                                          BOOL              bMachine)
 {
-    WCHAR            wszScoped[MAX_KEY_LABEL_LEN + KSP_SCOPE_PREFIX_LEN + 1];
-    CK_OBJECT_HANDLE hObj;
+    WCHAR wszScoped[MAX_KEY_LABEL_LEN + KSP_SCOPE_PREFIX_LEN + 1];
 
     BuildScopedNameW(pszName, bMachine, wszScoped,
                      sizeof(wszScoped) / sizeof(wszScoped[0]));
 
-    hObj = P11_FindObjectByLabel(hSession, ulClass, wszScoped);
-    if (hObj != CK_INVALID_HANDLE)
-        return hObj;
+    return P11_FindObjectByLabel(hSession, ulClass, wszScoped);
+}
 
+/* Does this name begin with a scope prefix?
+ *
+ * Such a name can never be a legacy label: as a raw CKA_LABEL it is
+ * indistinguishable from a scoped key's real label, in either scope. */
+static BOOL KspNameHasScopePrefix(LPCWSTR pszName)
+{
+    return pszName &&
+           (pszName[0] == L'm' || pszName[0] == L'u') &&
+           pszName[1] == L'/';
+}
+
+/* The legacy, pre-scoping lookup: the raw name as the CKA_LABEL. Used only
+ * by KSP_OpenKey, only after both scoped lookups missed, and never for a
+ * name that carries a scope prefix.
+ *
+ * A legacy key has no scope, so it remains reachable from either scope,
+ * exactly as it was before scoping existed. That is inherent in the object
+ * and not something a lookup can repair; what this code guarantees is that
+ * no scoped key is ever reached through it. */
+static CK_OBJECT_HANDLE KspFindLegacy(CK_SESSION_HANDLE hSession,
+                                      CK_OBJECT_CLASS   ulClass,
+                                      LPCWSTR           pszName)
+{
+    if (KspNameHasScopePrefix(pszName))
+        return CK_INVALID_HANDLE;
     return P11_FindObjectByLabel(hSession, ulClass, pszName);
+}
+
+/* Find one of an OPEN key's objects (its public half, its certificate)
+ * under the same label form the key itself was found by. */
+static CK_OBJECT_HANDLE FindKeyObject(CK_SESSION_HANDLE hSession,
+                                      CK_OBJECT_CLASS   ulClass,
+                                      const KSP_KEY    *pKey)
+{
+    if (pKey->bLegacyLabel)
+        return P11_FindObjectByLabel(hSession, ulClass, pKey->szKeyName);
+    return FindScopedObject(hSession, ulClass, pKey->szKeyName,
+                            pKey->bMachineKey);
 }
 
 /* Build the CKA_LABEL for a key, prefixed with its scope.
@@ -73,6 +112,15 @@ static int BuildScopedLabel(const KSP_KEY *pKey, char *pszBuf, int cbBuf)
     const char *pszPrefix = pKey->bMachineKey ? KSP_SCOPE_PREFIX_MACHINE
                                               : KSP_SCOPE_PREFIX_USER;
     int n;
+
+    /* A key opened by its legacy label keeps that form for anything
+     * written beside it — its certificate — or the two would no longer
+     * be found together. Only an opened key can be legacy; a generated
+     * one never is. */
+    if (pKey->bLegacyLabel) {
+        n = WideToUtf8Label(pKey->szKeyName, pszBuf, cbBuf);
+        return (n <= 0) ? -1 : n - 1;
+    }
 
     if (cbBuf <= KSP_SCOPE_PREFIX_LEN)
         return -1;
@@ -751,6 +799,8 @@ SECURITY_STATUS WINAPI KSP_OpenKey(
     KSP_KEY          *pKey = NULL;
     CK_SESSION_HANDLE hSession = CK_INVALID_HANDLE;
     CK_OBJECT_HANDLE  hPriv, hPub;
+    CK_OBJECT_HANDLE  hSecret = CK_INVALID_HANDLE;
+    BOOL              bLegacy = FALSE;
     CK_ULONG          ulKeyType = 0;
     CK_ULONG          ulModBits = 0;
     SECURITY_STATUS   ss;
@@ -771,12 +821,23 @@ SECURITY_STATUS WINAPI KSP_OpenKey(
         return ss;
     }
 
+    /* Both scoped classes first, then — and only then — the legacy label.
+     * A scoped secret key of this name must win over a legacy private
+     * key, and nothing scoped may ever be reached through the fallback. */
     hPriv = FindScopedObject(hSession, CKO_PRIVATE_KEY, pszKeyName, bMachine);
+    if (hPriv == CK_INVALID_HANDLE)
+        hSecret = FindScopedObject(hSession, CKO_SECRET_KEY, pszKeyName,
+                                   bMachine);
+    if (hPriv == CK_INVALID_HANDLE && hSecret == CK_INVALID_HANDLE) {
+        hPriv = KspFindLegacy(hSession, CKO_PRIVATE_KEY, pszKeyName);
+        if (hPriv == CK_INVALID_HANDLE)
+            hSecret = KspFindLegacy(hSession, CKO_SECRET_KEY, pszKeyName);
+        bLegacy = (hPriv != CK_INVALID_HANDLE ||
+                   hSecret != CK_INVALID_HANDLE);
+    }
+
     if (hPriv == CK_INVALID_HANDLE) {
         /* No private key — this may be a symmetric (secret) key */
-        CK_OBJECT_HANDLE hSecret =
-            FindScopedObject(hSession, CKO_SECRET_KEY, pszKeyName, bMachine);
-
         if (hSecret == CK_INVALID_HANDLE) {
             P11_ReleaseSession(hSession);
             LOG_LEAVE("KSP_OpenKey", NTE_BAD_KEYSET);
@@ -798,6 +859,7 @@ SECURITY_STATUS WINAPI KSP_OpenKey(
         pKey->dwKeyClass = KSP_KEY_CLASS_SYMMETRIC;
         pKey->dwKeySpec  = AT_KEYEXCHANGE;
         pKey->bMachineKey = bMachine;
+        pKey->bLegacyLabel = bLegacy;
         wcscpy_s(pKey->szKeyName, MAX_KEY_LABEL_LEN, pszKeyName);
 
         P11_GetUlongAttr(hSession, hSecret, CKA_KEY_TYPE, &ulKeyType);
@@ -823,7 +885,9 @@ SECURITY_STATUS WINAPI KSP_OpenKey(
         return ERROR_SUCCESS;
     }
 
-    hPub = FindScopedObject(hSession, CKO_PUBLIC_KEY, pszKeyName, bMachine);
+    hPub = bLegacy ? KspFindLegacy(hSession, CKO_PUBLIC_KEY, pszKeyName)
+                   : FindScopedObject(hSession, CKO_PUBLIC_KEY, pszKeyName,
+                                      bMachine);
 
     /* Determine the key type */
     P11_GetUlongAttr(hSession, hPriv, CKA_KEY_TYPE, &ulKeyType);
@@ -841,6 +905,7 @@ SECURITY_STATUS WINAPI KSP_OpenKey(
     pKey->slotId    = pCtx->slotId;
     pKey->bFinalized = TRUE;
     pKey->bMachineKey = bMachine;
+    pKey->bLegacyLabel = bLegacy;
     pKey->dwKeyClass = KSP_KEY_CLASS_ASYMMETRIC;
     pKey->dwKeySpec  = (dwLegacyKeySpec == AT_KEYEXCHANGE)
                        ? AT_KEYEXCHANGE : AT_SIGNATURE;
@@ -1278,8 +1343,7 @@ SECURITY_STATUS KSP_StoreCertificate(KSP_KEY *pKey,
     if (ss != ERROR_SUCCESS)
         return ss;
 
-    hExisting = FindScopedObject(hSession, CKO_CERTIFICATE,
-                                 pKey->szKeyName, pKey->bMachineKey);
+    hExisting = FindKeyObject(hSession, CKO_CERTIFICATE, pKey);
     if (hExisting != CK_INVALID_HANDLE)
         pCtx->pFunctionList->C_DestroyObject(hSession, hExisting);
 
@@ -1330,8 +1394,7 @@ SECURITY_STATUS KSP_LoadCertificate(KSP_KEY *pKey, PBYTE pbOutput,
     if (ss != ERROR_SUCCESS)
         return ss;
 
-    hCert = FindScopedObject(hSession, CKO_CERTIFICATE,
-                             pKey->szKeyName, pKey->bMachineKey);
+    hCert = FindKeyObject(hSession, CKO_CERTIFICATE, pKey);
     if (hCert == CK_INVALID_HANDLE) {
         P11_ReleaseSession(hSession);
         /* No certificate is a normal state for a key that has been
@@ -1452,9 +1515,8 @@ SECURITY_STATUS WINAPI KSP_DeleteKey(
      * Found by the live-token suite: a second run of it read back a
      * certificate the previous run had left on the token. */
     {
-        CK_OBJECT_HANDLE hCert = FindScopedObject(hSession, CKO_CERTIFICATE,
-                                                  pKey->szKeyName,
-                                                  pKey->bMachineKey);
+        CK_OBJECT_HANDLE hCert = FindKeyObject(hSession, CKO_CERTIFICATE,
+                                               pKey);
         if (hCert != CK_INVALID_HANDLE) {
             rv = pCtx->pFunctionList->C_DestroyObject(hSession, hCert);
             if (rv != CKR_OK)
