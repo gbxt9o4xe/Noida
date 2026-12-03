@@ -183,6 +183,62 @@ noida/
 
 ---
 
+## Open Defects — confirmed, not yet fixed
+
+A second, independent review in session 21 reported sixteen defects, and
+all sixteen were confirmed against the code. Session 20 fixed three of
+them, and session 21 fixed the four that matter most to AD CS. These twelve
+are still open, roughly most severe first. **Before fixing one, re-verify
+it against the current code**: line numbers drift, and a recorded defect is
+a claim, not a fact. Use the same method as sessions 20 and 21:
+- write the test first and see it fail;
+- make one commit per fix;
+- fault-inject by restoring the old code from a scratchpad copy, never git;
+- add a live Kryoptic check where the token can show it.
+
+When one is fixed, delete its row here in the same commit.
+
+1. **AES-GCM/CCM reuses a nonce and drops the tag.** With no
+   `BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO`, the AES parameter builder in
+   `ksp_crypto.c` uses the key's fixed IV as the nonce, and reusing a GCM
+   nonce breaks GCM. `pbTag` is ignored as well: PKCS#11 appends the tag
+   to the ciphertext, where BCrypt keeps it separate, so the output does
+   not match BCrypt's layout.
+2. **`KSP_FreeSecret` always uses `P11_SCOPE_USER`.** `KSP_SECRET.nScope`
+   already records the right scope. With per-scope tokens it leaks a
+   machine secret and may destroy an unrelated handle on the user token.
+3. **Imported keys are mis-set.**
+   - A `BCRYPT_KEY_DATA_BLOB` import never sets `dwKeyClass`, so it stays
+     0 (asymmetric) and Encrypt refuses the key.
+   - No import sets `bMachineKey`.
+   - `KSP_FreeKey` destroys only `hPubKey` for session objects, so an
+     imported secret object is never destroyed.
+4. **RSA public import reads out of bounds.** The `BCRYPT_RSAPUBLIC_BLOB`
+   path never checks `cbPublicExp` / `cbModulus` against `cbData`.
+5. **A session can go back to the pool with an operation still active.**
+   In SignHash and Decrypt this happens when `KeyContextLogin` fails after
+   the init call, or when an allocation fails between the two `C_Sign`
+   calls. The next caller to draw that session gets
+   `CKR_OPERATION_ACTIVE`. This is the same class as the session-10
+   size-query defect.
+6. **`KSP_DeleteKey` reports success** even when `C_DestroyObject` fails.
+7. **The per-key PIN is not wiped.** `KSP_FreeKey` and `KSP_DeleteKey`
+   free the `KSP_KEY` without `SecureZeroMemory(szKeyPin)`, and
+   `KSP_Free` does not zero memory.
+8. **EnumKeys state leaks when a caller stops early.** `KSP_FreeBuffer`
+   frees the `KSP_ENUM_STATE` but not its `phObjects` array.
+9. **`NCRYPT_KEY_TYPE_PROPERTY` returns `dwKeySpec`.** It should report
+   `NCRYPT_MACHINE_KEY_FLAG` for a machine key.
+10. **Unnamed keys are permanent.** They are generated with
+    `CKA_TOKEN=TRUE` and a label of only `u/` or `m/`, and nothing
+    removes them.
+11. *Minor:* a session-pool timeout returns `NTE_NO_MEMORY`, which
+    misleads.
+12. *Minor, kept on purpose:* the `FreeLibrary` path of `DllMain` still
+    calls `C_Finalize` under the loader lock. It is documented in
+    `ksp_main.c`, and the trade-off is leaking sessions on every
+    load/unload cycle.
+
 ## Work Completed in Prior Sessions
 
 ### Session 21 — four more from a second review, one commit each
